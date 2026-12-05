@@ -272,6 +272,66 @@ static void library_on_stick(void)
     free(stick);
 }
 
+/* A track added from the stick: the library's file is the file cyanbox
+ * wrote there, and its size and time are the output's, not a recorded
+ * source's. Adding a cue to it and exporting must not refuse it as
+ * writing over a library file (the file is already what the export
+ * would write, so it is kept, not re-encoded), and the cue must still
+ * reach the stick: the audio untouched, the ANLZ the track's own. */
+static void added_from_stick(void)
+{
+    CBLibrary lib = { 0 };
+    char *libdir = at("lib-added"), *stick = at("stick-added");
+    char *song = at("music-added/song.wav");
+    char *file = at("stick-added/Contents/Artist/Album/song.wav");
+    CHECK_EQ(cb_library_open(&lib, libdir), 0);
+    cb_mkdir_p(stick);
+    CBTrack *t = add_track(&lib, song, "Artist", -1);
+    CBExportOptions opt;
+    cb_export_options_default(&opt);
+    opt.whole_library = true;
+    opt.format = CB_STICK_WAV;
+    Stages st = { 0 };
+    CHECK_EQ(cb_export(&lib, stick, &opt, on_progress, &st), 0);
+    CHECK(cb_file_exists(file));
+    uint8_t *a0 = NULL, *a1 = NULL;
+    size_t n0 = 0, n1 = 0;
+    CHECK_EQ(cb_file_read(file, &a0, &n0), 0);
+    /* The track is moved to the stick, as the interface adds it, and a
+     * cue is added to it. */
+    CHECK_EQ(cb_library_remove(&lib, t), 0);
+    t = add_track(&lib, file, "Artist", 1.0);
+    st = (Stages) { 0 };
+    CHECK_EQ(cb_export(&lib, stick, &opt, on_progress, &st), 0);
+    /* The audio is kept as it is; the ANLZ is the track's, with the cue. */
+    CHECK_EQ(cb_file_read(file, &a1, &n1), 0);
+    CHECK(n0 && n1 == n0 && !memcmp(a0, a1, n0));
+    CBTrack *tr[1] = { t };
+    CBPlan plan;
+    CHECK_EQ(cb_plan_build(&lib, tr, 1, NULL, 0, NULL, CB_TRANSCODE_STICK_WAV, &plan), 0);
+    CHECK_EQ(plan.nb_tracks, 1);
+    CBAnlzFiles f;
+    CHECK_EQ(cb_anlz_build(&plan.tracks[0], NULL, &f), 0);
+    char *rel = cb_plan_anlz_path(&plan.tracks[0], ".DAT");
+    char *dat = rel ? cb_stick_file(stick, rel) : NULL;
+    uint8_t *sdat = NULL;
+    size_t sdatn = 0;
+    CHECK_EQ(dat ? cb_file_read(dat, &sdat, &sdatn) : -1, 0);
+    CHECK(f.dat_size == sdatn && !memcmp(f.dat, sdat, sdatn));
+    cb_anlz_files_free(&f);
+    cb_plan_free(&plan);
+    free(sdat);
+    free(dat);
+    free(rel);
+    free(a0);
+    free(a1);
+    cb_library_close(&lib);
+    free(song);
+    free(file);
+    free(libdir);
+    free(stick);
+}
+
 /* /Contents a link to somewhere else: nothing is written or pruned
  * through it. */
 static void symlinked_contents(void)
@@ -933,6 +993,7 @@ int main(void)
     cb_mkdir_p(root);
 
     library_on_stick();
+    added_from_stick();
     symlinked_contents();
     name_too_long();
     other_library();

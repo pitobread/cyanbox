@@ -58,8 +58,10 @@ static inline void cb_export_rate_text(int64_t rate, int64_t seconds_left, char 
 
 /* The export model (rekordbox's sync manager): one click exports the
  * settings, every playlist, and the union of the tracks in them; nothing
- * else. Files already on the stick with the same size and mtime are
- * skipped; the ANLZ files and artwork are rebuilt from the library (no
+ * else. Files already on the stick as this export would write them are
+ * skipped, by the record of what it encoded (a track added from the
+ * stick, whose source is the file there, by that record and the file's
+ * size); the ANLZ files and artwork are rebuilt from the library (no
  * analysis runs here) and written only where the stick's differ; the
  * settings files and both databases are rewritten every time. Tracks no
  * longer in any playlist are pruned (the

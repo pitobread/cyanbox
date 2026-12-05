@@ -615,16 +615,25 @@ static int flac_of(const Made *m, int rate, int channels, int bits, CBFlacInfo *
 }
 
 /* Whether the stick holds the track's file as this export would write
- * it, by the record. */
+ * it, by the record. The record's source size and time say the source
+ * is the one it was made of; when the source is the file on the stick
+ * itself (a track added from the stick), its size and time are the
+ * output's, so the record and the file's size alone say it. */
 static bool on_stick(int root, const Record *r, const CBPlanTrack *t)
 {
     const Made *m = record_find(r, t->usb_path);
     char spec[48];
-    spec_of(&t->encode, spec);
     struct stat a, b;
-    return m && !strcmp(m->spec, spec) && stat(t->source, &a) == 0 && a.st_size == m->src_size &&
-           (int64_t)a.st_mtime == m->src_mtime && cb_stick_stat(root, t->usb_path, &b) == 0 &&
-           S_ISREG(b.st_mode) && b.st_size == m->size;
+    spec_of(&t->encode, spec);
+    if (!m || strcmp(spec, m->spec))
+        return false;
+    if (cb_stick_stat(root, t->usb_path, &b) < 0 || !S_ISREG(b.st_mode) || b.st_size != m->size)
+        return false;
+    if (stat(t->source, &a) < 0)
+        return false;
+    if (a.st_dev == b.st_dev && a.st_ino == b.st_ino)
+        return true;
+    return a.st_size == m->src_size && (int64_t)a.st_mtime == m->src_mtime;
 }
 
 /* ---------------------------------------------------------- our files */
@@ -1145,8 +1154,10 @@ static int check_paths(Ctx *c, const CBPlan *plan)
 
 /* The checks before anything is written; the first failure is returned.
  * Unsynced changes a player left are counted in c->unsynced, not
- * returned: the caller refuses on them, after the dry run's listing. */
-static int checks(Ctx *c, const CBPlan *plan)
+ * returned: the caller refuses on them, after the dry run's listing.
+ * skip marks the tracks whose file the stick already holds as this
+ * export would write it: they are kept, not written over. */
+static int checks(Ctx *c, const CBPlan *plan, const bool *skip)
 {
     int ret = 0;
     char fs[64];
@@ -1184,8 +1195,9 @@ static int checks(Ctx *c, const CBPlan *plan)
     }
 
     /* A library file where a track would be written: encoding over it
-     * would destroy it, its own pipeline reading it as it goes. Only a
-     * library on the stick can be there. */
+     * would destroy it, its own pipeline reading it as it goes, unless
+     * the track is kept as it is (skip), when nothing is written there.
+     * Only a library on the stick can be there. */
     CBArray mine;
     cb_array_init(&mine, sizeof(Keep));
     for (int i = 0; i < c->lib->nb_tracks; i++) {
@@ -1198,6 +1210,8 @@ static int checks(Ctx *c, const CBPlan *plan)
     if (mine.nb)
         qsort(mine.data, mine.nb, sizeof(Keep), cmp_keep);
     for (int i = 0; mine.nb && i < plan->nb_tracks; i++) {
+        if (skip[i])
+            continue;
         struct stat st;
         if (cb_stick_stat(c->root, plan->tracks[i].usb_path, &st) < 0 || !S_ISREG(st.st_mode))
             continue;
@@ -2064,10 +2078,9 @@ int cb_export(CBLibrary *lib, const char *dest, const CBExportOptions *opt_in, c
         }
     }
 
-    if ((ret = checks(&c, &plan)) < 0 || c.cancelled)
-        goto out;
-
-    /* What the stick holds already, as this export would write it. */
+    /* What the stick holds already, as this export would write it: the
+     * checks use it (a track already there is kept, not written over),
+     * and a file is read once, into a piece that is written in place. */
     record_read(c.root, &old);
     skip = calloc((size_t)CB_MAX(plan.nb_tracks, 1), sizeof(*skip));
     learnt = calloc((size_t)CB_MAX(plan.nb_tracks, 1), sizeof(*learnt));
@@ -2077,6 +2090,9 @@ int cb_export(CBLibrary *lib, const char *dest, const CBExportOptions *opt_in, c
     }
     for (int i = 0; i < plan.nb_tracks; i++)
         skip[i] = on_stick(c.root, &old, &plan.tracks[i]);
+
+    if ((ret = checks(&c, &plan, skip)) < 0 || c.cancelled)
+        goto out;
 
     /* A dry run stopped by unsynced changes alone still lists what it
      * would copy, rewrite and prune, so one question can cover both; the
