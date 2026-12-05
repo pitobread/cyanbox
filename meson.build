@@ -73,6 +73,11 @@ sdbus_dep    = dependency('libsystemd', 'libelogind', 'basu', required: get_opti
 # only when found (-Dmecab=enabled / -Dicu=enabled require it).
 mecab_dep    = cc.find_library('mecab', has_headers: [ 'mecab.h' ], required: get_option('mecab'))
 icu_dep      = dependency('icu-i18n', required: get_option('icu'))
+# Upstream icu's icu-i18n .pc lists icu-uc only as a *private* requirement,
+# which meson does not put on the link line (Debian and the like patch the
+# .pc to expose it publicly). latin1.c calls u_strToUTF8, which lives in
+# libicuuc, so link icu-uc explicitly as well.
+icu_dep = [ dependency('icu-uc', required: get_option('icu')), icu_dep ]
 
 # Signalsmith Stretch (MIT), the master tempo pitch shifter: header-only C++,
 # a git submodule in subprojects/ read through its own CMakeLists.txt. That
@@ -109,7 +114,7 @@ conf = configuration_data()
 conf.set_quoted('CYANBOX_VERSION', meson.project_version())
 conf.set10('CYANBOX_MPRIS', sdbus_dep.found())
 conf.set10('CYANBOX_MECAB', mecab_dep.found())
-conf.set10('CYANBOX_ICU', icu_dep.found())
+conf.set10('CYANBOX_ICU', icu_dep[1].found())
 configure_file(output: 'config.h', configuration: conf)
 
 cb_inc = include_directories('include', '.')
