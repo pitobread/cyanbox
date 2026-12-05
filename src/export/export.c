@@ -625,6 +625,14 @@ static bool on_stick(int root, const Record *r, const CBPlanTrack *t)
     char spec[48];
     struct stat a, b;
     spec_of(&t->encode, spec);
+    /* The plan's target is the track's own source file (a track added from
+     * the stick): the audio is already in place, so it is kept, never
+     * re-encoded over the file being read. Without a record this is the
+     * only sign of it, and the checks would refuse the write otherwise. */
+    if (cb_stick_stat(root, t->usb_path, &b) == 0 && S_ISREG(b.st_mode) &&
+        stat(t->source, &a) == 0 && S_ISREG(a.st_mode) && a.st_dev == b.st_dev &&
+        a.st_ino == b.st_ino)
+        return true;
     if (!m || strcmp(spec, m->spec))
         return false;
     if (cb_stick_stat(root, t->usb_path, &b) < 0 || !S_ISREG(b.st_mode) || b.st_size != m->size)

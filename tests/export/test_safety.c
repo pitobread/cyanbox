@@ -229,8 +229,9 @@ static void player_adds_cue(CBLibrary *lib, CBTrack *t, const char *stick, doubl
 /* The library keeps its audio on the stick, outside the place the plan
  * gives it: prune must not delete the library's own files, and the track
  * is encoded to its place. One of its files exactly where the plan puts a
- * track (a WAV named as the stick's FLAC) would be destroyed by encoding
- * over it: that export is refused before anything is written. */
+ * track (a track added from the stick) is the track's own audio: it is
+ * kept as it is, never re-encoded over itself, and the analysis and the
+ * databases are written beside it. */
 static void library_on_stick(void)
 {
     CBLibrary lib = { 0 };
@@ -256,10 +257,13 @@ static void library_on_stick(void)
     size_t nb = 0, na = 0;
     cb_file_read(there, &before, &nb);
     st = (Stages) { 0 };
-    CHECK(export_to(&lib, stick2, true, &st) == CB_ERROR(EEXIST));
+    CHECK_EQ(export_to(&lib, stick2, true, &st), 0);
     CHECK(st.check > 0 && st.copy == 0);
     CHECK_EQ(cb_file_read(there, &after, &na), 0);
     CHECK(nb && na == nb && !memcmp(before, after, nb));
+    char *pdb2 = at("stick-there/PIONEER/rekordbox/export.pdb");
+    CHECK(exists(pdb2));
+    free(pdb2);
     free(before);
     free(after);
     cb_library_close(&lib);
