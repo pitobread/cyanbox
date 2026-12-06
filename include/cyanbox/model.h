@@ -162,6 +162,14 @@ int    cb_grid_merge_at(CBGrid *g, double t);
  * that beat's go, and its own starts on it with its number. No beat at or
  * after t moves or changes its number. */
 int    cb_grid_start_at(CBGrid *g, double t);
+/* The first section's line has its beat before the first at or after time
+ * 0, inside `slack` before it: the beat is in the first instants, so it
+ * is at 0.0, clamped into its own section at the line's tempo, a shade
+ * under a period long; the line itself is not moved, and every beat from
+ * the first on keeps its time and number. Nothing when the first section
+ * is a measured beat, or the line's beat before the first is at or after
+ * 0, or further back than the slack. 0, or -ENOMEM (g unchanged). */
+int    cb_grid_clamp_first_beat(CBGrid *g, double slack);
 /* Rebuilds the grid as one straight section at `bpm`: the same first
  * beat, with the number it had (the phase from time 0 is kept), and one
  * tempo and one interval from there to the end of the track. The sections

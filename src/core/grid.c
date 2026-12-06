@@ -1106,6 +1106,30 @@ int cb_grid_start_at(CBGrid *g, double t)
     return 0;
 }
 
+/* The first section's line has its beat before the first at or after time
+ * 0, inside `slack` before it: the beat is in the first instants, so it
+ * is at 0.0, clamped into its own section at the line's tempo, a shade
+ * under a period long. The line itself is not moved: every beat from the
+ * first on keeps its time and number. Nothing when the first section is a
+ * measured beat, when the line's beat before the first is at or after 0,
+ * or further back than the slack. 0, or -ENOMEM (g unchanged). */
+int cb_grid_clamp_first_beat(CBGrid *g, double slack)
+{
+    if (!cb_grid_valid(g) || g->sections[0].measured || slack <= 0)
+        return 0;
+    const CBTempoSection *s = &g->sections[0];
+    double p = 60.0 / s->bpm;
+    double pre = s->start - p;
+    /* The clamped beat must keep its place: a straight section drops its
+     * last beat a half period or less before the next section's start
+     * (SAME_HIT, above). */
+    if (pre >= 0.0 || pre < -slack || s->start < 0.5 * p)
+        return 0;
+    int bpb = bpb_of(g);
+    int beat = s->beat > 1 ? s->beat - 1 : bpb;
+    return cb_grid_add_section(g, 0.0, s->bpm, beat);
+}
+
 int cb_grid_lock_bpm(CBGrid *g, double bpm)
 {
     if (!cb_grid_valid(g) || !bpm_ok(bpm))
