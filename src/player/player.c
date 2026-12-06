@@ -1340,6 +1340,7 @@ void cb_deck_state(const CBPlayer *cp, int deck, CBDeckState *out)
     out->playing      = playing;
     out->waiting      = playing && !pending && s.waiting;
     out->scrubbing    = o->scrubbing;
+    out->scrub_resume = o->scrub_resume;
     out->position     = frames / o->cur.rate;
     out->duration     = duration_of(o);
     out->frame        = (int64_t)floor(frames);

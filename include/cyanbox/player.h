@@ -214,6 +214,9 @@ typedef struct CBDeckState {
     bool   waiting;         /* playing, but holding (silent) until the audio at the playhead
                                is decoded: just after a jump far from where the deck was */
     bool   scrubbing;
+    bool   scrub_resume;    /* while scrubbing: whether playback resumes when the drag
+                               is let go; transport commands during a scrub set this
+                               without starting or stopping the deck itself */
     double position;        /* seconds on the track's timeline */
     double duration;
     double tempo;           /* ratio */

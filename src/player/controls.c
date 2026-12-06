@@ -362,7 +362,10 @@ void cb_ctl_play_pause(CBDeckCtl *c)
         c->_resume_after_hold = true;
         return;
     }
-    if (state(c).playing)
+    CBDeckState s = state(c);
+    /* A scrubbing deck is not playing, but it will be when the drag ends
+     * if it was: Space there stops that, and again starts it. */
+    if (s.playing || (s.scrubbing && s.scrub_resume))
         cb_deck_pause(c->player, c->deck);
     else
         cb_deck_play(c->player, c->deck);

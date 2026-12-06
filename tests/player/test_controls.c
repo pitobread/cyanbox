@@ -226,6 +226,36 @@ static void test_cue(void)
     teardown();
 }
 
+/* Space while scrubbing: the deck is paused for the drag, but the
+ * transport command sets what happens when the mouse is let go — Space
+ * stops a track that was playing, and again starts it. */
+static void test_scrub_transport(void)
+{
+    setup(false);
+
+    cb_ctl_play_pause(&c);
+    run(1.0);
+    CHECK(playing(), "playing");
+
+    cb_deck_scrub_begin(p, 0);
+    CHECK(st().scrubbing && st().scrub_resume, "scrubbing a playing track");
+    cb_ctl_play_pause(&c);
+    CHECK(st().scrubbing && !st().scrub_resume, "Space stops it");
+    cb_deck_scrub_to(p, 0, 5.0);
+    cb_deck_scrub_end(p, 0);
+    CHECK(!playing() && NEAR(pos(), 5.0), "stays stopped where the drag ended: %f", pos());
+
+    cb_deck_scrub_begin(p, 0);
+    CHECK(st().scrubbing && !st().scrub_resume, "scrubbing a paused track");
+    cb_ctl_play_pause(&c);
+    CHECK(st().scrub_resume, "Space starts it");
+    cb_deck_scrub_to(p, 0, 6.0);
+    cb_deck_scrub_end(p, 0);
+    CHECK(playing() && NEAR(pos(), 6.0), "plays on from the drag: %f", pos());
+
+    teardown();
+}
+
 static void test_hot_cues(void)
 {
     setup(false);
@@ -893,6 +923,7 @@ static void test_auto_cue(void)
 int main(void)
 {
     test_cue();
+    test_scrub_transport();
     test_hot_cues();
     test_memory();
     test_loops();
