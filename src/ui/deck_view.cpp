@@ -1351,6 +1351,7 @@ static void tap_set_downbeat(UiState *ui, int deck)
     if (t->grid.nb_sections == 1)
         cb_grid_shift(&t->grid, ud->tap_first_pos - near);
     cb_grid_set_downbeat(&t->grid, ud->tap_first_pos);
+    cb_track_reanchor_cues(t);
     dv->nb_taps = 0;
     ui_grid_edited(ui, deck);
 }
@@ -1465,6 +1466,7 @@ static void grid_strip(UiState *ui, int deck, ImVec2 a, ImVec2 b, const CBDeckSt
     case 3: ui_shift_grid(ui, deck, fine ? 0.001 : 0.005); break;
     case 4:
         cb_grid_set_downbeat(&t->grid, pos);
+        cb_track_reanchor_cues(t);
         ui_grid_edited(ui, deck);
         break;
     case 5: {
@@ -1474,6 +1476,7 @@ static void grid_strip(UiState *ui, int deck, ImVec2 a, ImVec2 b, const CBDeckSt
         double bt = cb_grid_nearest_beat(&t->grid, pos, nullptr);
         cb_grid_set_downbeat(&t->grid, bt);
         cb_grid_start_at(&t->grid, bt);
+        cb_track_reanchor_cues(t);
         ui_grid_edited(ui, deck);
         break;
     }

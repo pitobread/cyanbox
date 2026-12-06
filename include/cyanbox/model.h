@@ -303,9 +303,15 @@ int      cb_track_memory_cue_at(const CBTrack *t, double time, double tolerance)
 int      cb_track_memory_cue_before(const CBTrack *t, double time, double tolerance);
 int      cb_track_memory_cue_after(const CBTrack *t, double time, double tolerance);
 int      cb_track_memory_cue_nth(const CBTrack *t, int n);             /* 1-based, index or -1 */
-/* Recomputes the time of every musical cue from the grid. Call after any
- * grid edit. Absolute cues are untouched. */
+/* Recomputes the time of every musical cue from the grid: for grid edits
+ * that move beats (a tempo change, a shift). Call after the grid edit.
+ * Absolute cues are untouched. */
 void     cb_track_resolve_cues(CBTrack *t);
+/* Re-expresses every musical cue's beat index in the grid's current frame,
+ * keeping its time: for renumber-only grid edits (SET DOWNBEAT, SET BAR 1),
+ * where no beat moves but the index reference does. Call after the grid
+ * edit, before cb_track_resolve_cues. Absolute cues are untouched. */
+void     cb_track_reanchor_cues(CBTrack *t);
 /* "Artist - Title" or the file name, into buf. */
 const char *cb_track_display(const CBTrack *t, char *buf, size_t size);
 

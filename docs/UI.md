@@ -206,7 +206,10 @@ The full width of the window. Rows, top to bottom:
    section at the nearest beat), `MERGE` (remove the boundary nearest the
    playhead), `×2`, `÷2` (double/halve the BPM of the section), `LOCK`
    (grid_locked toggle), `RE-ANALYSE`. Every change goes through
-   `cb_ctl_grid_changed` and is saved at once. Cues set in bars follow.
+   `cb_ctl_grid_changed` and is saved at once. Cues set in bars follow
+   edits that move the grid (a shift, a tempo change); SET DOWNBEAT and
+   SET BAR 1 only renumber, so they re-express the cues' beat positions
+   without moving them off their times.
    The note at the strip's right end says `N sections · confidence` or,
    for a dynamic grid, `dynamic grid, N beats · confidence`.
 

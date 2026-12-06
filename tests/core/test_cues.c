@@ -129,6 +129,52 @@ static void test_musical(void)
     cb_track_free(t);
 }
 
+/* Renumber-only grid edits (SET DOWNBEAT, SET BAR 1) keep musical cues on
+ * the times the user placed them: their beat indices are re-expressed in
+ * the grid's new frame. Edits that move beats (a tempo change) still carry
+ * them with the grid. */
+static void test_reanchor(void)
+{
+    CBTrack *t = cb_track_new("/music/z.flac");
+    cb_grid_add_section(&t->grid, 0.0, 120.0, 1);   /* downbeats at 0, 2, 4, ... */
+
+    CBCue d = cue(1.0, -1);    /* beat 2 of bar 1 (the "intro") */
+    cb_cue_attach_to_grid(&d, &t->grid);
+    CBCue c = cue(6.0, -1);    /* bar 3, beat 1 (the "drop") */
+    cb_cue_attach_to_grid(&c, &t->grid);
+    cb_track_add_cue(t, &d);
+    cb_track_add_cue(t, &c);
+
+    /* SET DOWNBEAT on a non-downbeat: the numbering moves, no beat does,
+     * and neither cue moves with the new reference downbeat. */
+    cb_grid_set_downbeat(&t->grid, 5.0);
+    cb_track_reanchor_cues(t);
+    cb_track_resolve_cues(t);
+    CHECK(t->cues[0].time == 1.0 && t->cues[1].time == 6.0);
+
+    /* SET BAR 1 at 6.0: the grid starts there; the intro cue keeps its
+     * time before the grid start, the drop cue lands on bar 1 beat 1. */
+    cb_grid_set_downbeat(&t->grid, 6.0);
+    cb_grid_start_at(&t->grid, 6.0);
+    cb_track_reanchor_cues(t);
+    cb_track_resolve_cues(t);
+    CHECK(t->grid.sections[0].start == 6.0);
+    CHECK(t->cues[0].time == 1.0 && t->cues[1].time == 6.0);
+    int bar, beat;
+    cb_grid_bar_of(&t->grid, 6.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+
+    /* A tempo change still carries musical cues with the grid. */
+    CBCue e = cue(8.0, -1);
+    cb_cue_attach_to_grid(&e, &t->grid);
+    CHECK(e.grid_beat == 4.0);
+    cb_track_add_cue(t, &e);
+    cb_grid_set_bpm_at(&t->grid, 6.0, 60.0);
+    cb_track_resolve_cues(t);
+    CHECK(t->cues[2].time == 10.0);
+    cb_track_free(t);
+}
+
 static void test_meta(void)
 {
     CBMeta m = { 0 };
@@ -205,6 +251,7 @@ int main(void)
 {
     test_cue_list();
     test_musical();
+    test_reanchor();
     test_meta();
     test_loop_before_zero();
     return test_done("core_cues");

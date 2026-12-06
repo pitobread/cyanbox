@@ -403,6 +403,24 @@ void cb_track_resolve_cues(CBTrack *t)
     }
 }
 
+/* A renumber-only grid edit (a downbeat set, a new bar 1) changes which
+ * beat is index 0 without moving any beat: re-express each musical cue's
+ * index in the grid's new frame so it keeps the time the user placed it
+ * on, instead of being carried by the moved reference downbeat. (For the
+ * opposite case, when the beats themselves moved, cb_track_resolve_cues
+ * keeps the index and the cue follows the grid.) */
+void cb_track_reanchor_cues(CBTrack *t)
+{
+    if (!cb_grid_valid(&t->grid))
+        return;
+
+    for (int i = 0; i < t->nb_cues; i++) {
+        CBCue *c = &t->cues[i];
+        if (cb_cue_is_musical(c))
+            cb_cue_attach_to_grid(c, &t->grid);
+    }
+}
+
 const char *cb_track_display(const CBTrack *t, char *buf, size_t size)
 {
     if (!size)
