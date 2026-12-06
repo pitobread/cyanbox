@@ -304,6 +304,9 @@ static void analysis_options(const CBConfig *cfg, CBAnalysisOptions *opt)
     }
     opt->snap_bpm = cfg->snap_bpm;
     opt->allow_sections = cfg->allow_sections;
+    opt->grid_lock = cfg->grid_lock;
+    opt->grid_lock_min = cfg->grid_lock_min;
+    opt->grid_lock_max = cfg->grid_lock_max;
 }
 
 static const char *track_name(const CBTrack *t, char *buf, size_t size)

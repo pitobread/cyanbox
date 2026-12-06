@@ -454,6 +454,33 @@ ImGui::SetItemTooltip("Chunks processed at once on GPU (1-2 helps avoid ring tim
     changed |= ImGui::Checkbox("Snap to whole BPM when the track allows", &cfg->snap_bpm);
     changed |= ImGui::Checkbox("Allow tempo sections", &cfg->allow_sections);
     ImGui::SetItemTooltip("Split the grid where the tempo or phase really changes.");
+    static const char *const lock_modes[] = { "Off", "Always", "In range" };
+    int lock = cfg->grid_lock;
+    if (lock < 0 || lock > 2)
+        lock = 0;
+    ImGui::SetNextItemWidth(PX(200));
+    if (ImGui::Combo("Lock the grid to one tempo", &lock, lock_modes, 3)) {
+        cfg->grid_lock = lock;
+        changed = true;
+    }
+    ImGui::SetItemTooltip("Fixed-tempo tracks (drum & bass, ...): one tempo and one beat spacing "
+                          "across the whole track, so a drumless breakdown the analysis hears in "
+                          "half time stays at the track's tempo on the players and on the "
+                          "stick's Pioneer grid (PQTZ).");
+    if (lock == 2) {
+        int lo = (int)cfg->grid_lock_min, hi = (int)cfg->grid_lock_max;
+        if (lo < 0) lo = 0;
+        if (hi < 0) hi = 0;
+        if (lo > 250) lo = 250;
+        if (hi > 250) hi = 250;
+        ImGui::SetNextItemWidth(PX(120));
+        if (ImGui::SliderInt("Range min BPM (0 = open)", &lo, 0, 250) ||
+            ImGui::SliderInt("Range max BPM (0 = open)", &hi, 0, 250)) {
+            cfg->grid_lock_min = lo;
+            cfg->grid_lock_max = hi;
+            changed = true;
+        }
+    }
     ImGui::SeparatorText("Cues");
     changed |= ImGui::Checkbox("Memory cue where the drums come in", &cfg->auto_cues);
     ImGui::Spacing();

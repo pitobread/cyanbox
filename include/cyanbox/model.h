@@ -162,6 +162,18 @@ int    cb_grid_merge_at(CBGrid *g, double t);
  * that beat's go, and its own starts on it with its number. No beat at or
  * after t moves or changes its number. */
 int    cb_grid_start_at(CBGrid *g, double t);
+/* Rebuilds the grid as one straight section at `bpm`: the same first
+ * beat, with the number it had (the phase from time 0 is kept), and one
+ * tempo and one interval from there to the end of the track. The sections
+ * after the first, with their measured beats and tempos, go.
+ * beats_per_bar and the bar 1 anchor are kept, and the anchor is put back
+ * on a downbeat when the new tempo has moved it off one (keep_anchor's
+ * rule). 0, or -EINVAL for an invalid grid or tempo, -ENOMEM (g
+ * unchanged). The constant-tempo lock of the analysis
+ * (CBAnalysisOptions.grid_lock) is built on it: a breakdown the analyser
+ * heard in half time must not reach the players or the stick's PQTZ as a
+ * half-tempo passage. */
+int    cb_grid_lock_bpm(CBGrid *g, double bpm);
 
 /* ------------------------------------------------------------------- cues */
 

@@ -1259,6 +1259,83 @@ static void test_edit_properties(void)
     }
 }
 
+/* The constant-tempo lock (cb_grid_lock_bpm): a 174/87/174 grid (an
+ * intro, a half-tempo breakdown, a drop) rebuilt as one straight section
+ * at 174. The first beat, with its number, stays where it is, and the
+ * beats_per_bar and the bar 1 anchor are kept, the anchor re-derived to
+ * a downbeat when the new tempo has moved it off one (keep_anchor's
+ * rule). */
+static void test_lock(void)
+{
+    /* 174 BPM: period 60/174. 30.0 s is the 87th beat of the first
+     * section (number 4), 60.0 s the 87th of the 87 section (number 4). */
+    CBGrid g = grid(3, (CBTempoSection[]) { { 0.0, 174.0, 1 }, { 30.0, 87.0, 1 }, { 60.0, 174.0, 1 } });
+    CHECK(g.nb_sections == 3);
+    CHECK(cb_grid_lock_bpm(&g, 174.0) == 0);
+    CHECK(g.nb_sections == 1 && g.sections[0].start == 0.0 && g.sections[0].bpm == 174.0 &&
+          g.sections[0].beat == 1 && !g.sections[0].measured);
+    CHECK(cb_grid_bpm_at(&g, 45.0) == 174.0);
+    CHECK(cb_grid_bpm_median(&g, 70.0) == 174.0);
+    int nb;
+    CBBeat *b = beats_of(&g, 70.0, &nb);
+    /* One section of 174 to 70 s: beats 1..203 (the beat at 70.0 s itself
+     * is off the end, as beats_of' duration is an exclusive bound). */
+    CHECK(nb == 203);
+    if (nb == 203) {
+        CHECK(b[0].time == 0.0 && b[0].number == 1);
+        CHECK_NEAR(b[1].time, 60.0 / 174.0, 1e-12);
+        /* The phase from time 0 is the first section's: 30.0 s is still
+         * beat 4, where the breakdown used to restart the count. */
+        CHECK_NEAR(b[87].time, 30.0, 1e-9);
+        CHECK(b[87].number == 4);
+        for (int i = 1; i < nb; i++)
+            CHECK_NEAR(b[i].time - b[i - 1].time, 60.0 / 174.0, 1e-9);
+    }
+    free(b);
+    cb_grid_free(&g);
+
+    /* The anchor keeps its place in the bar: the nearest beat to 31.0 s
+     * is a number 2 beat of the breakdown, made the downbeat by the set;
+     * the lock keeps it a number 2 beat (87 is 174 heard in half, so the
+     * position's number is unchanged), and the anchor re-derives to the
+     * next downbeat, the 92nd beat, whose bar is bar 1 and the anchor's
+     * bar bar 0. */
+    CBGrid h = grid(3, (CBTempoSection[]) { { 0.0, 174.0, 1 }, { 30.0, 87.0, 1 }, { 60.0, 174.0, 1 } });
+    cb_grid_set_bar_one(&h, 31.0);
+    CHECK(h.bar_one == 30.0 + 60.0 / 87.0);
+    CHECK(cb_grid_lock_bpm(&h, 174.0) == 0);
+    CHECK_NEAR(h.bar_one, 92.0 * 60.0 / 174.0, 1e-9);
+    int bar, beat;
+    cb_grid_bar_of(&h, 30.0 + 60.0 / 87.0, &bar, &beat);
+    CHECK(bar == 0 && beat == 2);
+    cb_grid_bar_of(&h, 92.0 * 60.0 / 174.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_free(&h);
+
+    /* beats_per_bar is kept. */
+    CBGrid i = { .beats_per_bar = 3 };
+    CHECK(cb_grid_add_section(&i, 0.0, 174.0, 1) == 0);
+    CHECK(cb_grid_add_section(&i, 30.0, 87.0, 1) == 1);
+    CHECK(cb_grid_lock_bpm(&i, 174.0) == 0);
+    CHECK(i.nb_sections == 1 && i.beats_per_bar == 3);
+    cb_grid_free(&i);
+
+    /* An invalid grid or tempo is refused, g unchanged. */
+    CBGrid z = { 0 };
+    CHECK(cb_grid_lock_bpm(&z, 174.0) == -EINVAL);
+    CBGrid j = grid(2, (CBTempoSection[]) { { 0.0, 174.0, 1 }, { 30.0, 87.0, 1 } });
+    double b0 = j.sections[0].bpm;
+    const double bads[] = { 0.0, 0.5, -3.0, 1000.5 };
+    for (size_t k = 0; k < CB_ARRAY_ELEMS(bads); k++) {
+        if (cb_grid_lock_bpm(&j, bads[k]) == 0)
+            CHECK(0);
+    }
+    CHECK(j.nb_sections == 2 && j.sections[0].bpm == b0);
+    CHECK(cb_grid_lock_bpm(&j, 1.0) == 0 && cb_grid_lock_bpm(&j, 1000.0) == 0);
+    CHECK(j.nb_sections == 1 && j.sections[0].bpm == 1000.0);
+    cb_grid_free(&j);
+}
+
 int main(void)
 {
     test_single();
@@ -1268,6 +1345,7 @@ int main(void)
     test_grid_start();
     test_start_at();
     test_bar_one();
+    test_lock();
     test_edits();
     test_exact();
     test_absurd_tempo();

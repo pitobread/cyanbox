@@ -1106,6 +1106,34 @@ int cb_grid_start_at(CBGrid *g, double t)
     return 0;
 }
 
+int cb_grid_lock_bpm(CBGrid *g, double bpm)
+{
+    if (!cb_grid_valid(g) || !bpm_ok(bpm))
+        return CB_ERROR(EINVAL);
+    CBGrid saved = { 0 };
+    if (cb_grid_copy(&saved, g) < 0)
+        return CB_ERROR(ENOMEM);
+    /* The first beat stays where it is, with the number it had (the phase
+     * from time 0 is the first section's), and one tempo runs on from
+     * there. */
+    int bpb = bpb_of(g);
+    int ph = g->sections[0].beat >= 1 && g->sections[0].beat <= bpb ? g->sections[0].beat : 1;
+    double t0 = g->sections[0].start;
+    double bar_one = g->bar_one;
+    cb_grid_free(g);
+    g->beats_per_bar = bpb;
+    g->bar_one = bar_one;
+    int ret = add(g, t0, bpm, ph, false);
+    if (ret < 0) {
+        cb_grid_copy(g, &saved);
+        cb_grid_free(&saved);
+        return ret;
+    }
+    cb_grid_free(&saved);
+    keep_anchor(g);
+    return 0;
+}
+
 int cb_grid_merge_at(CBGrid *g, double t)
 {
     if (!g || g->nb_sections < 2)

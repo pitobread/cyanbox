@@ -42,6 +42,10 @@ typedef struct CBConfig {
     int    beatthis_batch;      /* Beat This! batch size (1..4), default 1 */
     bool   allow_sections;      /* tempo sections where the tempo or phase really changes,
                                    default true (CBAnalysisOptions.allow_sections) */
+    int    grid_lock;           /* the constant-tempo lock: 0 off, 1 always, 2 when the
+                                   track's BPM is within grid_lock_min..grid_lock_max
+                                   (a 0 bound open); default 0 */
+    double grid_lock_min, grid_lock_max;   /* the lock's fixed range in BPM, 0 = open */
     unsigned analyse_what;      /* CBAnalyseWhat the interface's Analyse asks for,
                                    default CB_ANALYSE_ALL */
 

@@ -302,6 +302,9 @@ static void test_edit_and_reopen(void)
     lib.cfg.audio_sink = cb_strdup("cyanbox-null");
     lib.cfg.detail_bars = 16;
     lib.cfg.phrase_bars = 8;
+    lib.cfg.grid_lock = 2;
+    lib.cfg.grid_lock_min = 160;
+    lib.cfg.grid_lock_max = 180;
     lib.cfg.split_tree = 0.25f;
     snprintf(lib.cfg.traffic_light, sizeof(lib.cfg.traffic_light), "related1");
     lib.cfg.player = calloc(2, sizeof(CBKv));
@@ -402,6 +405,7 @@ static void test_edit_and_reopen(void)
     CHECK_STR(cfg->key_notation, "camelot");
     CHECK(cfg->background_color == 8);
     CHECK(cfg->bpm_min == 70 && cfg->bpm_max == 180.5 && !cfg->snap_bpm && cfg->auto_cues);
+    CHECK(cfg->grid_lock == 2 && cfg->grid_lock_min == 160 && cfg->grid_lock_max == 180);
     CHECK(cfg->export_format == CB_STICK_MP3 && cfg->export_pdb && cfg->detail_bars == 16 &&
           cfg->phrase_bars == 8 && cfg->split_tree == 0.25f);
     CHECK_STR(cfg->device_name, "MY STICK");
@@ -1422,6 +1426,13 @@ static void test_config_set(void)
     CHECK(cb_config_set(&c, "analysis.bpm_min", "-1") == CB_ERROR(EINVAL));
     CHECK(cb_config_set(&c, "analysis.bpm_min", "85.5") == 0 && c.bpm_min == 85.5);
     CHECK(cb_config_set(&c, "analysis.bpm_min", "") == 0 && c.bpm_min == 0.0);
+    CHECK(cb_config_set(&c, "analysis.grid_lock", "half") == CB_ERROR(EINVAL) && !c.grid_lock);
+    CHECK(cb_config_set(&c, "analysis.grid_lock", "always") == 0 && c.grid_lock == 1);
+    CHECK(cb_config_set(&c, "analysis.grid_lock", "auto") == 0 && c.grid_lock == 2);
+    CHECK(cb_config_set(&c, "analysis.grid_lock", "") == 0 && !c.grid_lock);
+    CHECK(cb_config_set(&c, "analysis.grid_lock_min", "160") == 0 && c.grid_lock_min == 160);
+    CHECK(cb_config_set(&c, "analysis.grid_lock_max", "2200") == CB_ERROR(EINVAL));
+    CHECK(cb_config_set(&c, "analysis.grid_lock_max", "") == 0 && c.grid_lock_max == 0.0);
     CHECK(cb_config_set(&c, "analysis.what", "beats,tempo") == CB_ERROR(EINVAL));
     CHECK(cb_config_set(&c, "analysis.what", "key") == 0 && c.analyse_what == CB_ANALYSE_KEY);
     CHECK(cb_config_set(&c, "analysis.what", "") == 0 && c.analyse_what == CB_ANALYSE_ALL);

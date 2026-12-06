@@ -284,6 +284,7 @@ typedef enum Kind {
     K_BOOL, K_BPM, K_WHAT, K_NOTATION, K_TEXT, K_VIBE, K_TRAFFIC, K_BARS, K_PHRASE, K_BATCH, K_SPLIT,
     K_BACKGROUND,
     K_FORMAT,
+    K_GRID_LOCK,
 } Kind;
 
 /* export.background_color's values, by id: cyanbox/colors.h's order (the
@@ -298,6 +299,9 @@ static const struct {
 } known_keys[] = {
     { "analysis.bpm_min",        K_BPM },
     { "analysis.bpm_max",        K_BPM },
+    { "analysis.grid_lock",      K_GRID_LOCK },
+    { "analysis.grid_lock_min",  K_BPM },
+    { "analysis.grid_lock_max",  K_BPM },
     { "analysis.snap_bpm",       K_BOOL },
     { "analysis.auto_cues",      K_BOOL },
     { "analysis.beatthis_batch", K_BATCH },
@@ -347,6 +351,9 @@ static bool *bool_field(CBConfig *c, const char *key)
 /* export.format's values, by CBStickFormat (cyanbox/export.h). */
 static const char *const format_names[] = { "flac", "wav", "mp3" };
 
+/* analysis.grid_lock's values, by CBConfig.grid_lock. */
+static const char *const grid_lock_names[] = { "off", "always", "auto" };
+
 const char *cb_config_takes(const char *key)
 {
     switch (key_kind(key)) {
@@ -364,6 +371,7 @@ const char *cb_config_takes(const char *key)
     case K_BACKGROUND:
         return "default, pink, red, orange, yellow, green, aqua, blue or purple";
     case K_FORMAT:   return "flac, wav or mp3";
+    case K_GRID_LOCK: return "off, always or auto";
     default:         return NULL;
     }
 }
@@ -393,7 +401,24 @@ int cb_config_set(CBConfig *c, const char *key, const char *value)
             return CB_ERROR(EINVAL);
         if (reset)
             d = 0.0;
-        *(!strcmp(key, "analysis.bpm_min") ? &c->bpm_min : &c->bpm_max) = d;
+        if (!strcmp(key, "analysis.bpm_min"))
+            c->bpm_min = d;
+        else if (!strcmp(key, "analysis.bpm_max"))
+            c->bpm_max = d;
+        else if (!strcmp(key, "analysis.grid_lock_min"))
+            c->grid_lock_min = d;
+        else
+            c->grid_lock_max = d;
+        return 0;
+    case K_GRID_LOCK:
+        for (int i = 0; !reset && i < (int)CB_ARRAY_ELEMS(grid_lock_names); i++)
+            if (!strcmp(value, grid_lock_names[i])) {
+                c->grid_lock = i;
+                return 0;
+            }
+        if (!reset)
+            return CB_ERROR(EINVAL);
+        c->grid_lock = 0;
         return 0;
     case K_WHAT:
         if (!reset && !parse_what(value, &what))
@@ -606,12 +631,15 @@ int cb_library_config_save(CBLibrary *lib)
 {
     const CBConfig *c = &lib->cfg;
     char bpm_min[32], bpm_max[32], what[32], bars[32], phrase[32], split_p[32], split_t[32],
-         bt_batch[32];
+         bt_batch[32], lock_min[32], lock_max[32];
     const struct {
         const char *key, *value;
     } rows[] = {
         { "analysis.bpm_min",        cb_core_fmt_double(c->bpm_min, bpm_min, sizeof(bpm_min)) },
         { "analysis.bpm_max",        cb_core_fmt_double(c->bpm_max, bpm_max, sizeof(bpm_max)) },
+        { "analysis.grid_lock",      grid_lock_names[CB_CLAMP(c->grid_lock, 0, 2)] },
+        { "analysis.grid_lock_min",  cb_core_fmt_double(c->grid_lock_min, lock_min, sizeof(lock_min)) },
+        { "analysis.grid_lock_max",  cb_core_fmt_double(c->grid_lock_max, lock_max, sizeof(lock_max)) },
         { "analysis.snap_bpm",       c->snap_bpm ? "true" : "false" },
         { "analysis.auto_cues",      c->auto_cues ? "true" : "false" },
         { "analysis.allow_sections", c->allow_sections ? "true" : "false" },
