@@ -282,18 +282,26 @@ static void test_start_at(void)
     cb_grid_free(&ref);
 }
 
-/* SET BAR 1 (the grid strip): the nearest beat becomes bar 1 and the grid
- * starts on it, the off-grid intro before it cut off. */
+/* SET BAR 1 (the grid strip): the nearest beat becomes bar 1, an anchor on
+ * the grid. No beat is cut off: the bars before it count backwards (bar 0,
+ * bar -1, ...) from it, and the anchor can be moved back to an earlier
+ * downbeat. (The grid starting on the chosen beat is cb_grid_start_at, the
+ * analyser's, still tested in test_start_at.) */
 static void test_bar_one(void)
 {
+    int bar, beat;
     /* 120 BPM from 0, beat 1 at 0.0: downbeats at 0, 2, 4, ... */
     CBGrid g = grid(1, (CBTempoSection[]) { { 0.0, 120.0, 1 } });
-    double bt = cb_grid_nearest_beat(&g, 5.25, nullptr);
-    CHECK(bt == 5.0);
-    cb_grid_set_downbeat(&g, bt);
-    CHECK(cb_grid_start_at(&g, bt) == 0);
-    CHECK(g.nb_sections == 1 && g.sections[0].start == 5.0 && g.sections[0].beat == 1);
-    int bar, beat;
+    CHECK(g.bar_one == 0.0);
+
+    cb_grid_set_bar_one(&g, 5.2);
+    CHECK(g.bar_one == 5.0);
+    CHECK(g.nb_sections == 1 && g.sections[0].start == 0.0);
+    CBBeat *b;
+    int nb;
+    cb_grid_beats(&g, 10.0, &b, &nb);
+    CHECK(nb == 20 && b[0].time == 0.0 && b[0].number == 3 && b[19].time == 9.5);
+    free(b);
     cb_grid_bar_of(&g, 5.0, &bar, &beat);
     CHECK(bar == 1 && beat == 1);
     cb_grid_bar_of(&g, 6.0, &bar, &beat);
@@ -301,36 +309,95 @@ static void test_bar_one(void)
     cb_grid_bar_of(&g, 7.0, &bar, &beat);
     CHECK(bar == 2 && beat == 1);
     cb_grid_bar_of(&g, 4.0, &bar, &beat);
-    CHECK(bar == 0 && beat == 0);
-    CBBeat *b;
-    int nb;
-    cb_grid_beats(&g, 10.0, &b, &nb);
-    CHECK(nb == 10 && b[0].time == 5.0 && b[0].number == 1);
-    free(b);
+    CHECK(bar == 0 && beat == 3);
+    cb_grid_bar_of(&g, 3.0, &bar, &beat);
+    CHECK(bar == 0 && beat == 1);
+    cb_grid_bar_of(&g, 0.0, &bar, &beat);
+    CHECK(bar == -2 && beat == 3);
+    /* bar_time and bar_of round-trip from the anchor, both ways. */
+    CHECK(cb_grid_bar_time(&g, 1, 1) == 5.0);
+    CHECK(cb_grid_bar_time(&g, 0, 1) == 3.0);
+    CHECK(cb_grid_bar_time(&g, -1, 1) == 1.0);
+    CHECK(cb_grid_bar_time(&g, -2, 3) == 0.0);
+    CHECK(cb_grid_bar_time(&g, 2, 1) == 7.0);
+    CHECK(cb_grid_bar_time(&g, 2, 3) == 8.0);
+
+    /* The anchor moves back over the intro: 2.0 becomes bar 1. */
+    cb_grid_set_bar_one(&g, 2.1);
+    CHECK(g.bar_one == 2.0);
+    cb_grid_bar_of(&g, 2.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_bar_of(&g, 0.0, &bar, &beat);
+    CHECK(bar == 0 && beat == 1);
+    cb_grid_bar_of(&g, 5.0, &bar, &beat);
+    CHECK(bar == 2 && beat == 3);
+    CHECK(cb_grid_bar_time(&g, 1, 1) == 2.0);
+    CHECK(cb_grid_bar_time(&g, 0, 1) == 0.0);
+    CHECK(cb_grid_bar_time(&g, 2, 3) == 5.0);
     cb_grid_free(&g);
 
-    /* A tempo change at the chosen beat: the earlier section goes with the
-     * intro, the later one keeps its tempo. */
-    CBGrid h = grid(2, (CBTempoSection[]) { { 0.0, 120.0, 1 }, { 8.0, 125.0, 0 } });
-    bt = cb_grid_nearest_beat(&h, 8.1, nullptr);
-    CHECK(bt == 8.0);
-    cb_grid_set_downbeat(&h, bt);
-    CHECK(cb_grid_start_at(&h, bt) == 0);
-    CHECK(h.nb_sections == 1 && h.sections[0].start == 8.0 && h.sections[0].beat == 1
-          && h.sections[0].bpm == 125.0);
-    cb_grid_bar_of(&h, 8.0, &bar, &beat);
+    /* A tempo change moves the beats: the anchor re-derives to the first
+     * downbeat at or after its time, so bar 1 stays at or after where the
+     * user put it. */
+    CBGrid h = grid(1, (CBTempoSection[]) { { 0.0, 120.0, 1 } });
+    cb_grid_set_bar_one(&h, 5.2);
+    cb_grid_set_bpm_at(&h, 6.0, 150.0);   /* beats now 0.4 s apart */
+    CHECK_NEAR(h.bar_one, 5.6, 1e-9);
+    cb_grid_bar_of(&h, 5.6, &bar, &beat);
     CHECK(bar == 1 && beat == 1);
+    cb_grid_bar_of(&h, 7.2, &bar, &beat);
+    CHECK(bar == 2 && beat == 1);
+    CHECK_NEAR(cb_grid_bar_time(&h, 1, 1), 5.6, 1e-9);
+    CHECK_NEAR(cb_grid_bar_time(&h, 1, 3), 6.4, 1e-9);
+    CHECK_NEAR(cb_grid_bar_time(&h, 2, 1), 7.2, 1e-9);
     cb_grid_free(&h);
 
-    /* Choosing the grid's first beat: nothing to cut, it is bar 1 still. */
+    /* SET DOWNBEAT moves the anchor's downbeat within its bar. */
+    CBGrid i = grid(1, (CBTempoSection[]) { { 0.0, 120.0, 1 } });
+    cb_grid_set_bar_one(&i, 5.2);
+    cb_grid_set_downbeat(&i, 5.5);
+    CHECK(i.bar_one == 5.5);
+    cb_grid_bar_of(&i, 5.5, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_free(&i);
+
+    /* A truncation before the anchor keeps it; past the anchor loses it. */
+    CBGrid j = grid(1, (CBTempoSection[]) { { 0.0, 120.0, 1 } });
+    cb_grid_set_bar_one(&j, 5.2);
+    CHECK(cb_grid_start_at(&j, 3.5) == 0);
+    CHECK(j.sections[0].start == 3.5);
+    CHECK(j.bar_one == 5.0);
+    cb_grid_bar_of(&j, 3.5, &bar, &beat);
+    CHECK(bar == 0 && beat == 2);
+    cb_grid_bar_of(&j, 5.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_free(&j);
     CBGrid k = grid(1, (CBTempoSection[]) { { 0.0, 120.0, 1 } });
-    bt = cb_grid_nearest_beat(&k, 0.1, nullptr);
-    cb_grid_set_downbeat(&k, bt);
-    CHECK(cb_grid_start_at(&k, bt) == 0);
-    CHECK(k.nb_sections == 1 && k.sections[0].start == 0.0 && k.sections[0].beat == 1);
-    cb_grid_bar_of(&k, 0.0, &bar, &beat);
+    cb_grid_set_bar_one(&k, 5.2);
+    CHECK(cb_grid_start_at(&k, 6.5) == 0);
+    CHECK(k.sections[0].start == 6.5);
+    CHECK(k.bar_one == 0.0);
+    cb_grid_bar_of(&k, 6.5, &bar, &beat);
+    CHECK(bar == 0 && beat == 4);
+    cb_grid_bar_of(&k, 7.0, &bar, &beat);
     CHECK(bar == 1 && beat == 1);
     cb_grid_free(&k);
+
+    /* SHIFT moves the anchor with the grid; copy keeps it. */
+    CBGrid l = grid(1, (CBTempoSection[]) { { 0.0, 120.0, 1 } });
+    cb_grid_set_bar_one(&l, 5.2);
+    cb_grid_shift(&l, 1.0);
+    CHECK(l.bar_one == 6.0);
+    cb_grid_bar_of(&l, 6.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    CHECK(cb_grid_bar_time(&l, 1, 1) == 6.0);
+    CBGrid m = { 0 };
+    CHECK(cb_grid_copy(&m, &l) == 0);
+    CHECK(m.bar_one == 6.0);
+    cb_grid_bar_of(&m, 6.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_free(&m);
+    cb_grid_free(&l);
 }
 
 static void test_edits(void)

@@ -46,6 +46,12 @@ typedef struct CBGrid {
     CBTempoSection *sections;    /* sorted by start; nb_sections == 0 means no grid */
     int             nb_sections;
     int             beats_per_bar;   /* 4 */
+    double          bar_one; /* the time of the downbeat that is bar 1,
+                               or 0: the grid's first downbeat is bar 1
+                               (the default). Bar 1 is an anchor on the
+                               grid, not its start: the beats before it
+                               stay in the grid and count backwards
+                               (bar 0, bar -1, ...) from it. */
 } CBGrid;
 
 /* One beat of a grid, as the ANLZ files store it. */
@@ -60,6 +66,12 @@ typedef struct CBBeat {
 int    cb_grid_init(CBGrid *g, double start, double bpm);
 int    cb_grid_copy(CBGrid *dst, const CBGrid *src);
 void   cb_grid_free(CBGrid *g);
+/* Make t the downbeat that is bar 1: the grid renumbers from t and t
+ * becomes the bar 1 anchor (cb_grid_set_downbeat, and the anchor). No
+ * beat is added or removed, so a point before t stays in the grid and
+ * the anchor can be moved back to it later; the bars before it count
+ * backwards (bar 0, bar -1, ...). */
+void   cb_grid_set_bar_one(CBGrid *g, double t);
 bool   cb_grid_valid(const CBGrid *g);                         /* >= 1 section, bpm 1..1000, sorted */
 double cb_grid_bpm(const CBGrid *g);                           /* of the first section; 0 if none */
 double cb_grid_bpm_at(const CBGrid *g, double t);              /* a measured beat's: its local tempo */
@@ -96,21 +108,24 @@ double cb_grid_offset_beats(const CBGrid *g, double t, double beats);
  * this arithmetic only. */
 double cb_grid_time_to_beat(const CBGrid *g, double t);
 double cb_grid_beat_to_time(const CBGrid *g, double beat);
-/* Time of 1-based (bar, beat) counted from the first downbeat of the grid. */
+/* Time of 1-based (bar, beat) counted from bar 1 of the grid (the anchor,
+ * or its first downbeat). */
 double cb_grid_bar_time(const CBGrid *g, int bar, int beat);
-/* Bar (1-based) and beat (1-based) of t; bars count from the first downbeat
- * (a pickup before it is bar 0). Before the grid's first beat: 0 and 0. */
+/* Bar and beat (1-based) of t; the bars count from bar 1 (the anchor,
+ * or the grid's first downbeat), so the bars before bar 1 are 0, -1, ...
+ * Before the grid's first beat: 0 and 0. */
 void   cb_grid_bar_of(const CBGrid *g, double t, int *bar, int *beat);
 /* Quantise t to the nearest beat (what QUANTIZE does on a CDJ). */
 double cb_grid_quantize(const CBGrid *g, double t);
 /* Moves every section by `delta` seconds (SHIFT GRID): on a dynamic grid
- * every measured beat with it. */
+ * every measured beat with it, and the bar 1 anchor with them. */
 void   cb_grid_shift(CBGrid *g, double delta);
 /* Changes the tempo of the section containing t, keeping its start. On a
  * dynamic passage: the beats from the one at or before t to the end of
  * the passage become one straight section at `bpm` starting on that beat
  * (the beat keeps its number), as typing a tempo or tapping one means
- * "from here, straight at this tempo". */
+ * "from here, straight at this tempo". The bar 1 anchor re-derives to the
+ * first downbeat at or after its time. */
 void   cb_grid_set_bpm_at(CBGrid *g, double t, double bpm);
 /* Double or halve the tempo of the section containing t, keeping its
  * start (the deck's x2 and /2). On a dynamic passage the beats
@@ -126,7 +141,9 @@ int    cb_grid_halve_at(CBGrid *g, double t);
  * -ENOENT when t is not in a dynamic passage. */
 int    cb_grid_straighten_at(CBGrid *g, double t);
 /* Makes the nearest beat to t the downbeat (beat 1) of its section: the
- * section's count moves, its start does not. */
+ * section's count moves, its start does not. When the bar 1 anchor is set
+ * and the renumbering moves the downbeat of its bar, the anchor follows
+ * it: bar 1 stays the same bar, only its downbeat changes. */
 void   cb_grid_set_downbeat(CBGrid *g, double t);
 /* Makes the nearest beat to t the start of a new section at the same tempo
  * (split), or removes the section boundary nearest to t (merge). A split

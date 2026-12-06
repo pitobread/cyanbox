@@ -3,7 +3,9 @@
 /* The library database: the SQLite connection, the schema, the cached
  * statements, transactions and error mapping.
  *
- * Schema version 1 (PRAGMA user_version = 1, application_id = 'CBOX').
+ * Schema version 2 (PRAGMA user_version = 2, application_id = 'CBOX').
+ * Version 1 (the first release) has no track.bar_one; it is migrated at
+ * open (a constant DEFAULT: stored in the schema, no table rewrite).
  * Tables are STRICT so a wrong type is an error instead of a silent
  * conversion, and every row that belongs to a track or a playlist goes
  * with it (ON DELETE CASCADE, foreign keys on for every connection).
@@ -23,8 +25,11 @@
  *                             the user's overrides; NULL = use the file's
  *                   rating hue            the user's (files have none); hue in
  *                             degrees, 0 <= hue < 360, NULL for no colour
- *                   key key_confidence beats_per_bar grid_confidence grid_flags
- *                   grid_locked analysed  analysis results and their state
+ *                   key key_confidence beats_per_bar bar_one
+ *                             grid_confidence grid_locked analysed  analysis
+ *                             results and their state
+ *                   bar_one  the bar 1 anchor's downbeat time, seconds
+ *                             (v2); 0 = not set: the first downbeat is bar 1
  *                   beats_version key_version waves_version
  *                             the analyser version (CB_*_VERSION, cyanbox/analysis.h)
  *                             each result was made by; 0 older than any
@@ -107,7 +112,7 @@ const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS] = {
     "title", "artist", "album", "album_artist", "genre",
     "label", "remixer", "composer", "original_artist", "comment",
     "year", "track_number", "disc_number",
-    "rating", "hue", "key", "key_confidence", "beats_per_bar",
+    "rating", "hue", "key", "key_confidence", "beats_per_bar", "bar_one",
     "grid_confidence", "grid_flags", "grid_locked", "analysed",
     "beats_version", "key_version", "waves_version",
     "tags_version", "ml_club", "ml_intensity", "ml_valence", "ml_vocals",
@@ -116,7 +121,7 @@ const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS] = {
 
 /* --------------------------------------------------------------- schema */
 
-#define CB_DB_SCHEMA 1
+#define CB_DB_SCHEMA 2
 
 static const char schema[] =
     "CREATE TABLE track ("
@@ -164,6 +169,7 @@ static const char schema[] =
     "  key                  TEXT NOT NULL DEFAULT '',"
     "  key_confidence       REAL NOT NULL DEFAULT 0,"
     "  beats_per_bar        INTEGER NOT NULL DEFAULT 4 CHECK (beats_per_bar BETWEEN 1 AND 64),"
+    "  bar_one              REAL NOT NULL DEFAULT 0,"
     "  grid_confidence      REAL NOT NULL DEFAULT 0,"
     "  grid_flags           INTEGER NOT NULL DEFAULT 0,"
     "  grid_locked          INTEGER NOT NULL DEFAULT 0,"
@@ -609,11 +615,11 @@ static int check_identity(CBDb *db, int64_t *version)
     return 0;
 }
 
-/* Makes a new library (version 0) in one transaction with the version
- * and the application id. The version is read again under the write
- * lock: another process may have made the library meanwhile (it is then
- * at this schema and there is nothing to do), or a newer cyanbox made it
- * at a schema past this build's. */
+/* Makes a new library (version 0) or migrates an old one, in one
+ * transaction. The version is read again under the write lock: another
+ * process may have made the library meanwhile (it is then at this schema
+ * and there is nothing to do), or a newer cyanbox made it at a schema
+ * past this build's. */
 static int create(CBDb *db, int64_t version)
 {
     if (version == CB_DB_SCHEMA)
@@ -636,10 +642,16 @@ static int create(CBDb *db, int64_t version)
         ret = cb_db_exec(db, schema);
         if (ret >= 0)
             ret = cb_db_exec(db, stamp);
+    } else if (ret >= 0 && now == 1) {
+        /* v1 to v2: the bar 1 anchor. A constant DEFAULT lives in the
+         * schema itself, so no table rewrite; existing rows read 0. */
+        ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN bar_one REAL NOT NULL DEFAULT 0");
+        if (ret >= 0)
+            ret = cb_db_exec(db, "PRAGMA user_version = 2");
     }
     if (ret < 0) {
         cb_db_rollback(db);
-        cb_err("%s: making schema %d failed", db->path, CB_DB_SCHEMA);
+        cb_err("%s: making or migrating to schema %d failed", db->path, CB_DB_SCHEMA);
         return ret;
     }
     return cb_db_commit(db);

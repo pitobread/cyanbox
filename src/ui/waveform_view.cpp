@@ -294,18 +294,19 @@ void ui_overview(UiState *ui, int deck, ImVec2 a, ImVec2 b)
         cue_point_mark(dl, xof(dv->ctl.cue_point), b.y, PX(4), UI_ACCENT);
 
     // Phrase markers (View > Phrase markers): a faint red line at the start
-    // of every phrase_bars bars from bar 1 (the grid's first downbeat), the
-    // track's big structure (the drops, the sections) at a glance before a
-    // cue is set.
+    // of every phrase_bars bars from bar 1 (the anchor, or the grid's first
+    // downbeat), the track's big structure (the drops, the sections) at a
+    // glance before a cue is set.
     if (app->lib.cfg.phrase_bars > 0) {
         int nb = 0;
         const CBBeat *beats = ui_deck_beats(ui, deck, &nb);
         if (beats && nb > 0) {
-            int bar = 0;
             for (int i = 0; i < nb; i++) {
                 if (beats[i].number != 1)
                     continue;
-                if ((++bar - 1) % app->lib.cfg.phrase_bars != 0)
+                int bar = 0, bn = 0;
+                cb_grid_bar_of(&t->grid, beats[i].time + 1e-4, &bar, &bn);
+                if (bar < 1 || (bar - 1) % app->lib.cfg.phrase_bars != 0)
                     continue;
                 float x = floorf(xof(beats[i].time)) + 0.5f;
                 if (x < a.x - 1 || x > b.x + 1)
@@ -518,7 +519,7 @@ void ui_detail(UiState *ui, int deck, ImVec2 a, ImVec2 b)
 
         // The beat grid over the waveform: beats in #4C4C4C, downbeats in
         // #9A9A9A, a faint red phrase line (View > Phrase markers) at every
-        // phrase_bars bars from the grid's first beat, bar numbers above the
+        // phrase_bars bars from bar 1 (the anchor), bar numbers above the
         // downbeats. Beats closer than 4 px and every beat at 64 bars are
         // left out; bar numbers are thinned to keep them legible. The lines, the cue lines and the loop's
         // edges below are where they are to a fraction of a pixel
@@ -533,17 +534,13 @@ void ui_detail(UiState *ui, int deck, ImVec2 a, ImVec2 b)
                 label_every *= 2;
             int phrase_bars = app->lib.cfg.phrase_bars > 0 ? app->lib.cfg.phrase_bars : 0;
             int i0 = first_beat_at(beats, nb, w0 - spp);
-            // Bars count from the first downbeat (bar 1); count the ones
-            // before the window so the phrase lines keep their place.
-            int bar_no = 0;
-            for (int i = 0; i < i0; i++)
-                if (beats[i].number == 1)
-                    bar_no++;
             for (int i = i0; i < nb && beats[i].time <= w1 + spp; i++) {
                 bool down = beats[i].number == 1;
+                int bar = 0, bn = 0;
                 if (down)
-                    bar_no++;
-                bool phrase = phrase_bars > 0 && down && (bar_no - 1) % phrase_bars == 0;
+                    cb_grid_bar_of(&t->grid, beats[i].time + 1e-4, &bar, &bn);
+                bool phrase = phrase_bars > 0 && down && bar >= 1 &&
+                              (bar - 1) % phrase_bars == 0;
                 if (!down && !phrase && !every_beat)
                     continue;
                 float bx = xof(beats[i].time), x = floorf(bx) + 0.5f;
@@ -556,8 +553,6 @@ void ui_detail(UiState *ui, int deck, ImVec2 a, ImVec2 b)
                                  down ? UI_DOWNBEAT : UI_BEAT);
                 }
                 if (down) {
-                    int bar = 0, bn = 0;
-                    cb_grid_bar_of(&t->grid, beats[i].time + 1e-4, &bar, &bn);
                     // Left of the line: a hot cue badge on the downbeat
                     // starts at the line and goes right.
                     if ((bar - 1) % label_every == 0) {

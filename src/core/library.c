@@ -337,6 +337,7 @@ static void bind_edit(CBDb *db, sqlite3_stmt *st, int p, const CBTrack *t,
     cb_db_bind_double(db, st, p++, finite_or_zero(t->key_confidence));
     cb_db_bind_int(db, st, p++, t->grid.beats_per_bar >= 1 && t->grid.beats_per_bar <= 64 ?
                                 t->grid.beats_per_bar : 4);
+    cb_db_bind_double(db, st, p++, finite_or_zero(t->grid.bar_one));
     cb_db_bind_double(db, st, p++, finite_or_zero(t->grid_confidence));
     cb_db_bind_int(db, st, p++, t->grid_flags);
     cb_db_bind_int(db, st, p++, t->grid_locked);
@@ -521,6 +522,7 @@ static int track_from_row(sqlite3_stmt *st, CBTrack **out)
     column_copy(st, c++, t->key, sizeof(t->key));
     t->key_confidence = sqlite3_column_double(st, c++);
     t->grid.beats_per_bar = sqlite3_column_int(st, c++);
+    t->grid.bar_one = sqlite3_column_double(st, c++);
     t->grid_confidence = sqlite3_column_double(st, c++);
     t->grid_flags = (unsigned)sqlite3_column_int64(st, c++);
     t->grid_locked = sqlite3_column_int(st, c++);

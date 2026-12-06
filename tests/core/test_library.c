@@ -182,7 +182,7 @@ static void test_create_and_add(void)
 
     sqlite3_stmt *st;
     sqlite3_prepare_v2(lib.db->db, "PRAGMA user_version", -1, &st, NULL);
-    CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 1);
+    CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 2);
     sqlite3_finalize(st);
     /* Made with incremental auto_vacuum, which only takes before WAL. */
     sqlite3_prepare_v2(lib.db->db, "PRAGMA auto_vacuum", -1, &st, NULL);
@@ -262,6 +262,7 @@ static void test_edit_and_reopen(void)
     a->key_confidence = 0.8;
     cb_grid_add_section(&a->grid, 0.3125, 128.0, 1);
     cb_grid_add_section(&a->grid, 120.123456789, 130.5, 0);
+    a->grid.bar_one = 0.3125;   /* the bar 1 anchor, on the new downbeat */
     a->grid_confidence = 0.97;
     a->grid_flags = 5;
     a->grid_locked = true;
@@ -347,11 +348,13 @@ static void test_edit_and_reopen(void)
     CHECK_STR(a->file_meta.title, "Alpha");
     CHECK_STR(a->meta.comment, "hand edited");
     CHECK(!a->file_meta.comment);
+    CHECK(a->grid.bar_one == 0.3125);
     CHECK(a->meta.track_number == 7 && a->file_meta.track_number == 0);
     CHECK(a->meta.rating == 4 && a->meta.hue == cb_track_color_hue(6));
     CHECK(cb_library_find_id(&lib, 2)->meta.hue == CB_HUE_NONE);
     {
         const CBGrid *bg = &cb_library_find_id(&lib, 2)->grid;
+        CHECK(bg->bar_one == 0.0);   /* never set: the first downbeat is bar 1 */
         CHECK(bg->nb_sections == 5 && cb_grid_dynamic(bg) && cb_grid_valid(bg));
         if (bg->nb_sections == 5) {
             CHECK(!bg->sections[0].measured && bg->sections[1].measured && bg->sections[3].measured);
@@ -1623,7 +1626,7 @@ static void test_identity(void)
     char *db = path_in(dir, "library.db");
     CBLibrary lib;
     CHECK(cb_library_open(&lib, dir) == 0);
-    CHECK(pragma(&lib, "PRAGMA user_version") == 1);
+    CHECK(pragma(&lib, "PRAGMA user_version") == 2);
     CHECK(pragma(&lib, "PRAGMA application_id") == 0x43424F58);
     CHECK(pragma(&lib, "PRAGMA auto_vacuum") == 2);
     cb_library_close(&lib);
@@ -1643,6 +1646,45 @@ static void test_identity(void)
           sqlite3_column_int(st, 1) == 10);
     sqlite3_finalize(st);
     sqlite3_close(s);
+
+    free(db);
+    test_rm_rf(dir);
+    free(dir);
+}
+
+/* A library of the first release (schema v1, no track.bar_one) migrates
+ * at open: the column appears with its default, the version is bumped,
+ * and a grid edited after the migration stays. */
+static void test_v1_migration(void)
+{
+    char *dir = test_dir("library-v1");
+    char *db = path_in(dir, "library.db");
+    CBLibrary lib;
+    CHECK(cb_library_open(&lib, dir) == 0);   /* a v2 library to degrade */
+    cb_library_close(&lib);
+    sqlite3 *s;
+    CHECK(sqlite3_open(db, &s) == SQLITE_OK);
+    CHECK(sqlite3_exec(s, "ALTER TABLE track DROP COLUMN bar_one; "
+                          "PRAGMA user_version = 1; "
+                          "INSERT INTO track (path) VALUES ('/v1/old.wav')",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(s);
+
+    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v1 to v2 */
+    CHECK(pragma(&lib, "PRAGMA user_version") == 2);
+    CHECK(lib.nb_tracks == 1);
+    CBTrack *t = cb_library_find_path(&lib, "/v1/old.wav");
+    CHECK(t && t->grid.bar_one == 0.0);
+    if (!t)
+        return;
+    cb_grid_add_section(&t->grid, 0.5, 120.0, 1);
+    t->grid.bar_one = 5.5;
+    CHECK(cb_library_save_track(&lib, t) == 0);
+    cb_library_close(&lib);
+    CHECK(cb_library_open(&lib, dir) == 0);
+    t = cb_library_find_path(&lib, "/v1/old.wav");
+    CHECK(t && t->grid.bar_one == 5.5 && t->grid.nb_sections == 1);
+    cb_library_close(&lib);
 
     free(db);
     test_rm_rf(dir);
@@ -1774,6 +1816,7 @@ int main(void)
     test_concurrent_create();
     test_artwork_shared();
     test_identity();
+    test_v1_migration();
     test_trim();
     test_newer_meanwhile();
     test_busy_add();

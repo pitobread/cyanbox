@@ -36,7 +36,10 @@
  * the previous beat's (normally number 1; a restart can also make a short
  * bar). Index 0 and bar 1 are the first downbeat of the grid at or after
  * time 0; the beats of a pickup before it are in bar 0, and before the
- * grid's first beat there is no bar at all.
+ * grid's first beat there is no bar at all. Bar 1 can be anchored to a
+ * later downbeat (bar_one): the bars before it count backwards (bar 0,
+ * bar -1, ...) from it, and the beats stay in the grid, so the anchor
+ * can be moved back to any earlier downbeat.
  *
  * dj's sections always restarted at beat 1 and its "bar N" was plain
  * arithmetic over the beat list (first downbeat + 4 * (N - 1)). Here a bar
@@ -141,6 +144,9 @@ typedef struct Beat {
     int64_t bar;            /* running bar */
     int     number;
 } Beat;
+
+/* The section and k of the beat nearest to t (defined below). */
+static Beat nearest(const CBGrid *g, double t, Sec *s, int64_t *k);
 
 static double beat_time(const Sec *s, int64_t k)
 {
@@ -476,6 +482,7 @@ int cb_grid_copy(CBGrid *dst, const CBGrid *src)
     dst->sections = secs;
     dst->nb_sections = secs ? src->nb_sections : 0;
     dst->beats_per_bar = src->beats_per_bar > 0 ? src->beats_per_bar : 4;
+    dst->bar_one = src->bar_one;
     return 0;
 }
 
@@ -748,12 +755,25 @@ double cb_grid_offset_beats(const CBGrid *g, double t, double beats)
     return walk_index_to_time(g, walk_time_to_index(g, t) + beats);
 }
 
+/* The running bar of bar 1: the anchor's, or the reference's when it is
+ * not set. */
+static int64_t anchor_bar(const CBGrid *g, const Ref *r)
+{
+    if (g->bar_one > 0) {
+        Beat a;
+        if (locate(g, g->bar_one + 1e-9, &a, NULL))
+            return a.bar;
+    }
+    return r->bar_down;
+}
+
 double cb_grid_bar_time(const CBGrid *g, int bar, int beat)
 {
     if (!cb_grid_valid(g))
         return NAN;
     Ref r = grid_ref(g);
-    return walk_index_to_time(g, (double)bar_beat_index(g, &r, bar, beat));
+    int64_t ref_bar = bar + (anchor_bar(g, &r) - r.bar_down);
+    return walk_index_to_time(g, (double)bar_beat_index(g, &r, ref_bar, beat));
 }
 
 void cb_grid_bar_of(const CBGrid *g, double t, int *bar, int *beat)
@@ -773,8 +793,47 @@ void cb_grid_bar_of(const CBGrid *g, double t, int *bar, int *beat)
         *beat = 0;
         return;
     }
-    *bar = (int)(before.bar - r.bar_down + 1);
+    *bar = (int)(before.bar - anchor_bar(g, &r) + 1);
     *beat = before.number;
+}
+
+/* Keep bar_one on a downbeat. An edit that moves the beats (a tempo,
+ * a straightening) leaves the anchor's time where it is, but the beat
+ * under it may have moved off the downbeat: the anchor then becomes the
+ * downbeat of the bar holding its time, so bar 1 stays the same bar. */
+static void keep_anchor(CBGrid *g)
+{
+    if (g->bar_one <= 0)
+        return;
+    Beat b;
+    if (!locate(g, g->bar_one + 1e-9, &b, NULL) || b.number == 1)
+        return;
+    double t = g->bar_one;
+    for (int i = 0; i < g->beats_per_bar; i++) {
+        t = cb_grid_offset_beats(g, t, 1.0);
+        Beat n;
+        if (locate(g, t + 1e-9, &n, NULL) && n.number == 1) {
+            /* The downbeat's own time: bar_one names the downbeat, not the
+             * anchor position the bar used to hold. */
+            g->bar_one = n.time;
+            return;
+        }
+    }
+}
+
+/* Make t the downbeat that is bar 1: the grid renumbers from t (the
+ * nearest beat becomes the downbeat) and t becomes the anchor. No beat
+ * is added or removed: a point before t stays in the grid, so the
+ * anchor can be moved back to it later. */
+void cb_grid_set_bar_one(CBGrid *g, double t)
+{
+    if (!cb_grid_valid(g) || !isfinite(t))
+        return;
+    Sec s;
+    int64_t k;
+    Beat b = nearest(g, t, &s, &k);
+    cb_grid_set_downbeat(g, t);
+    g->bar_one = b.time;
 }
 
 /* ----------------------------------------------------------------- edits */
@@ -783,6 +842,8 @@ void cb_grid_shift(CBGrid *g, double delta)
 {
     for (int i = 0; i < g->nb_sections; i++)
         g->sections[i].start += delta;
+    if (g->bar_one > 0)
+        g->bar_one += delta;
 }
 
 /* The dynamic passage (the maximal run of measured sections) holding
@@ -821,9 +882,11 @@ void cb_grid_set_bpm_at(CBGrid *g, double t, double bpm)
          * tempo typed or tapped means "straight at this tempo from
          * here"; the beats before it stay as they were measured. */
         straight_from(g, i, b, bpm);
+        keep_anchor(g);
         return;
     }
     g->sections[i].bpm = bpm;
+    keep_anchor(g);
 }
 
 int cb_grid_double_at(CBGrid *g, double t)
@@ -881,6 +944,7 @@ int cb_grid_double_at(CBGrid *g, double t)
     free(g->sections);
     g->sections = secs;
     g->nb_sections = o;
+    keep_anchor(g);
     return cb_grid_section_at(g, t);
 }
 
@@ -949,6 +1013,7 @@ static int straighten(CBGrid *g, int i)
     if (!bpm_ok(bpm))
         return CB_ERROR(EINVAL);
     straight_from(g, a, b, bpm);
+    keep_anchor(g);
     return a;
 }
 
@@ -980,6 +1045,7 @@ void cb_grid_set_downbeat(CBGrid *g, double t)
     /* The section's start stays where it is (the first section's is the
      * grid's first beat); the count is what moves. */
     g->sections[s.index].beat = (int)floor_mod(-k, s.bpb) + 1;
+    keep_anchor(g);
 }
 
 int cb_grid_split_at(CBGrid *g, double t)
@@ -1004,7 +1070,9 @@ int cb_grid_split_at(CBGrid *g, double t)
     }
     /* Same tempo, the count continues: nothing moves until one side is
      * edited. (Every beat is at or after the first section's start.) */
-    return cb_grid_add_section(g, b.time, bpm, 0);
+    int ret = cb_grid_add_section(g, b.time, bpm, 0);
+    keep_anchor(g);
+    return ret;
 }
 
 int cb_grid_start_at(CBGrid *g, double t)
@@ -1026,6 +1094,10 @@ int cb_grid_start_at(CBGrid *g, double t)
             g->nb_sections -= drop;
             g->sections[0].start = b.time;
             g->sections[0].beat = b.number;
+            /* A truncation past the anchor loses it: bar 1 goes back to
+             * the grid's first downbeat. */
+            if (g->bar_one > 0 && g->bar_one < b.time - 1e-3)
+                g->bar_one = 0;
             return 0;
         }
         if (!walk_next(g, &s))
@@ -1060,6 +1132,7 @@ int cb_grid_merge_at(CBGrid *g, double t)
     if (valid && (g->sections[best].measured || g->sections[best - 1].measured))
         return straighten(g, g->sections[best].measured ? best : best - 1);
     int ret = cb_grid_remove_section(g, best);
+    keep_anchor(g);
     return ret < 0 ? ret : best - 1;
 }
 

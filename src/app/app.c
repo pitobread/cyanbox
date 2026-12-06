@@ -1315,9 +1315,10 @@ static int apply_analysis(CBApp *app, CBTrack *t, CBAnalysis *a, bool override_l
             t->total_samples = llround(a->duration * t->sample_rate);
     }
 
-    /* Cues set in bars follow a new grid. */
+    /* A replaced grid renumbers from its own first downbeat: the cues
+     * keep their times, and their beat indices re-derive on the new grid. */
     if (grid_changed)
-        cb_track_resolve_cues(t);
+        cb_track_reanchor_cues(t);
 
     /* dj's _auto_cues: a memory cue on the first downbeat once the drums
      * are in, for a track with no cues, and again where an earlier

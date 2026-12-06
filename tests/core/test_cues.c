@@ -152,26 +152,42 @@ static void test_reanchor(void)
     cb_track_resolve_cues(t);
     CHECK(t->cues[0].time == 1.0 && t->cues[1].time == 6.0);
 
-    /* SET BAR 1 at 6.0: the grid starts there; the intro cue keeps its
-     * time before the grid start, the drop cue lands on bar 1 beat 1. */
-    cb_grid_set_downbeat(&t->grid, 6.0);
-    cb_grid_start_at(&t->grid, 6.0);
+    /* SET BAR 1 at 6.0: nothing is cut off; the intro cue keeps its time
+     * before bar 1, the drop cue lands on bar 1 beat 1. */
+    cb_grid_set_bar_one(&t->grid, 6.0);
     cb_track_reanchor_cues(t);
     cb_track_resolve_cues(t);
-    CHECK(t->grid.sections[0].start == 6.0);
+    CHECK(t->grid.bar_one == 6.0 && t->grid.sections[0].start == 0.0);
     CHECK(t->cues[0].time == 1.0 && t->cues[1].time == 6.0);
     int bar, beat;
     cb_grid_bar_of(&t->grid, 6.0, &bar, &beat);
     CHECK(bar == 1 && beat == 1);
+    cb_grid_bar_of(&t->grid, 1.0, &bar, &beat);
+    CHECK(bar == -2 && beat == 3);
 
-    /* A tempo change still carries musical cues with the grid. */
+    /* A tempo change still carries musical cues with the grid (and the
+     * anchor follows the downbeat of its bar). */
     CBCue e = cue(8.0, -1);
     cb_cue_attach_to_grid(&e, &t->grid);
-    CHECK(e.grid_beat == 4.0);
+    CHECK(e.grid_beat == 16.0);
     cb_track_add_cue(t, &e);
     cb_grid_set_bpm_at(&t->grid, 6.0, 60.0);
+    CHECK(t->grid.bar_one == 8.0);
     cb_track_resolve_cues(t);
-    CHECK(t->cues[2].time == 10.0);
+    CHECK(t->cues[2].time == 16.0);
+
+    /* A replaced grid (RE-ANALYSE): the cues keep their times, their beat
+     * indices re-derive on the new grid, which renumbers from its own
+     * first downbeat (here 0.5, half a beat later). */
+    CBGrid ng = { .beats_per_bar = 4 };
+    cb_grid_add_section(&ng, 0.5, 120.0, 1);
+    cb_grid_free(&t->grid);
+    t->grid = ng;
+    CHECK(t->grid.bar_one == 0.0);
+    cb_track_reanchor_cues(t);
+    CHECK(t->cues[0].time == 2.0 && t->cues[0].grid_beat == 3.0);
+    CHECK(t->cues[1].time == 12.0 && t->cues[1].grid_beat == 23.0);
+    CHECK(t->cues[2].time == 16.0 && t->cues[2].grid_beat == 31.0);
     cb_track_free(t);
 }
 

@@ -21,7 +21,7 @@
  * statements below are generated from these lists, and library.c binds
  * and reads them in this order. */
 #define CB_TRACK_FILE_COLS 24
-#define CB_TRACK_EDIT_COLS 32
+#define CB_TRACK_EDIT_COLS 33
 extern const char *const cb_track_file_cols[CB_TRACK_FILE_COLS];
 extern const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS];
 

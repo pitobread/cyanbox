@@ -1419,8 +1419,9 @@ static void grid_strip(UiState *ui, int deck, ImVec2 a, ImVec2 b, const CBDeckSt
          UI_ICON_RIGHT },
         { "SET DOWNBEAT", "The beat nearest the playhead becomes beat 1", 112, grid && !locked, false,
          UI_ICON_NONE },
-        { "SET BAR 1", "The beat nearest the playhead becomes bar 1: the grid starts on it, the "
-                      "intro before it cut off", 90, grid && !locked, false, UI_ICON_NONE },
+        { "SET BAR 1", "The beat nearest the playhead becomes bar 1: the bars before it count "
+                      "backwards, and it can be moved back to an earlier one", 90, grid && !locked,
+          false, UI_ICON_NONE },
         { "SPLIT", "A new tempo section at the nearest beat", 58, grid && !locked, false,
          UI_ICON_NONE },
         { "MERGE", "Remove the section boundary nearest the playhead (in a dynamic passage: "
@@ -1469,17 +1470,13 @@ static void grid_strip(UiState *ui, int deck, ImVec2 a, ImVec2 b, const CBDeckSt
         cb_track_reanchor_cues(t);
         ui_grid_edited(ui, deck);
         break;
-    case 5: {
-        // SET BAR 1: the nearest beat becomes bar 1 and the grid starts
-        // on it; the off-grid intro before it is cut off (RE-ANALYSE puts
-        // it back).
-        double bt = cb_grid_nearest_beat(&t->grid, pos, nullptr);
-        cb_grid_set_downbeat(&t->grid, bt);
-        cb_grid_start_at(&t->grid, bt);
+    case 5:
+        // SET BAR 1: the nearest beat becomes the bar 1 anchor; no beat is
+        // cut off, so the anchor can be moved back to an earlier one.
+        cb_grid_set_bar_one(&t->grid, pos);
         cb_track_reanchor_cues(t);
         ui_grid_edited(ui, deck);
         break;
-    }
     case 6:
         if (cb_grid_split_at(&t->grid, pos) >= 0)
             ui_grid_edited(ui, deck);
