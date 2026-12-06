@@ -293,15 +293,20 @@ void ui_overview(UiState *ui, int deck, ImVec2 a, ImVec2 b)
     if (dv->ctl.cue_point >= 0)
         cue_point_mark(dl, xof(dv->ctl.cue_point), b.y, PX(4), UI_ACCENT);
 
-    // Phrase markers (View > Phrase markers): a faint red line at every
-    // phrase_bars bars from the grid's first beat, the track's big structure
-    // at a glance (the drops, the sections) before a cue is set.
+    // Phrase markers (View > Phrase markers): a faint red line at the start
+    // of every phrase_bars bars from bar 1 (the grid's first downbeat), the
+    // track's big structure (the drops, the sections) at a glance before a
+    // cue is set.
     if (app->lib.cfg.phrase_bars > 0) {
         int nb = 0;
         const CBBeat *beats = ui_deck_beats(ui, deck, &nb);
         if (beats && nb > 0) {
-            int phrase_beats = app->lib.cfg.phrase_bars * beats_per_bar(t);
-            for (int i = 0; i < nb; i += phrase_beats) {
+            int bar = 0;
+            for (int i = 0; i < nb; i++) {
+                if (beats[i].number != 1)
+                    continue;
+                if ((++bar - 1) % app->lib.cfg.phrase_bars != 0)
+                    continue;
                 float x = floorf(xof(beats[i].time)) + 0.5f;
                 if (x < a.x - 1 || x > b.x + 1)
                     continue;
@@ -526,12 +531,19 @@ void ui_detail(UiState *ui, int deck, ImVec2 a, ImVec2 b)
             int label_every = 1;
             while (beat_px * bpb * label_every < PX(26))
                 label_every *= 2;
-            int phrase_beats = 0;
-            if (app->lib.cfg.phrase_bars > 0)
-                phrase_beats = app->lib.cfg.phrase_bars * bpb;
-            for (int i = first_beat_at(beats, nb, w0 - spp); i < nb && beats[i].time <= w1 + spp; i++) {
+            int phrase_bars = app->lib.cfg.phrase_bars > 0 ? app->lib.cfg.phrase_bars : 0;
+            int i0 = first_beat_at(beats, nb, w0 - spp);
+            // Bars count from the first downbeat (bar 1); count the ones
+            // before the window so the phrase lines keep their place.
+            int bar_no = 0;
+            for (int i = 0; i < i0; i++)
+                if (beats[i].number == 1)
+                    bar_no++;
+            for (int i = i0; i < nb && beats[i].time <= w1 + spp; i++) {
                 bool down = beats[i].number == 1;
-                bool phrase = phrase_beats > 0 && i % phrase_beats == 0;
+                if (down)
+                    bar_no++;
+                bool phrase = phrase_bars > 0 && down && (bar_no - 1) % phrase_bars == 0;
                 if (!down && !phrase && !every_beat)
                     continue;
                 float bx = xof(beats[i].time), x = floorf(bx) + 0.5f;

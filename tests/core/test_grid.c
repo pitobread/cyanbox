@@ -282,6 +282,57 @@ static void test_start_at(void)
     cb_grid_free(&ref);
 }
 
+/* SET BAR 1 (the grid strip): the nearest beat becomes bar 1 and the grid
+ * starts on it, the off-grid intro before it cut off. */
+static void test_bar_one(void)
+{
+    /* 120 BPM from 0, beat 1 at 0.0: downbeats at 0, 2, 4, ... */
+    CBGrid g = grid(1, (CBTempoSection[]) { { 0.0, 120.0, 1 } });
+    double bt = cb_grid_nearest_beat(&g, 5.25, nullptr);
+    CHECK(bt == 5.0);
+    cb_grid_set_downbeat(&g, bt);
+    CHECK(cb_grid_start_at(&g, bt) == 0);
+    CHECK(g.nb_sections == 1 && g.sections[0].start == 5.0 && g.sections[0].beat == 1);
+    int bar, beat;
+    cb_grid_bar_of(&g, 5.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_bar_of(&g, 6.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 3);
+    cb_grid_bar_of(&g, 7.0, &bar, &beat);
+    CHECK(bar == 2 && beat == 1);
+    cb_grid_bar_of(&g, 4.0, &bar, &beat);
+    CHECK(bar == 0 && beat == 0);
+    CBBeat *b;
+    int nb;
+    cb_grid_beats(&g, 10.0, &b, &nb);
+    CHECK(nb == 10 && b[0].time == 5.0 && b[0].number == 1);
+    free(b);
+    cb_grid_free(&g);
+
+    /* A tempo change at the chosen beat: the earlier section goes with the
+     * intro, the later one keeps its tempo. */
+    CBGrid h = grid(2, (CBTempoSection[]) { { 0.0, 120.0, 1 }, { 8.0, 125.0, 0 } });
+    bt = cb_grid_nearest_beat(&h, 8.1, nullptr);
+    CHECK(bt == 8.0);
+    cb_grid_set_downbeat(&h, bt);
+    CHECK(cb_grid_start_at(&h, bt) == 0);
+    CHECK(h.nb_sections == 1 && h.sections[0].start == 8.0 && h.sections[0].beat == 1
+          && h.sections[0].bpm == 125.0);
+    cb_grid_bar_of(&h, 8.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_free(&h);
+
+    /* Choosing the grid's first beat: nothing to cut, it is bar 1 still. */
+    CBGrid k = grid(1, (CBTempoSection[]) { { 0.0, 120.0, 1 } });
+    bt = cb_grid_nearest_beat(&k, 0.1, nullptr);
+    cb_grid_set_downbeat(&k, bt);
+    CHECK(cb_grid_start_at(&k, bt) == 0);
+    CHECK(k.nb_sections == 1 && k.sections[0].start == 0.0 && k.sections[0].beat == 1);
+    cb_grid_bar_of(&k, 0.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_free(&k);
+}
+
 static void test_edits(void)
 {
     CBGrid g;
@@ -1149,6 +1200,7 @@ int main(void)
     test_first_section_beat();
     test_grid_start();
     test_start_at();
+    test_bar_one();
     test_edits();
     test_exact();
     test_absurd_tempo();
