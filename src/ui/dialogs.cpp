@@ -1316,6 +1316,13 @@ static void sync_dialog(UiState *ui)
         if (ui->nb_sync_items == 0) {
             ImGui::Spacing();
             ImGui::TextUnformatted("Nothing to sync: the stick matches the library.");
+            int missing = 0;
+            for (int i = 0; i < app->lib.nb_tracks; i++)
+                missing += app->lib.tracks[i]->missing;
+            if (missing > 0)
+                ImGui::TextWrapped("%d track%s in the library are missing their files; the "
+                                   "database matches, but the paths do not.",
+                                   missing, missing == 1 ? "" : "s");
         } else {
             if (ImGui::Button("Accept all"))
                 for (int i = 0; i < ui->nb_sync_items; i++)

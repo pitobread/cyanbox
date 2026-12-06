@@ -399,6 +399,8 @@ struct UiState {
     bool      fb_cursor_moved; // scroll it into view
     UiFinder *finder;          // finder.cpp; NULL until the first search of an opening
     std::vector<std::string> volumes;
+    std::vector<std::string> volumes_seen; // the removable set the missing flags were last checked against
+    bool      volumes_checked = false; // the load-time rescan has been baselined
     bool      export_seen_running;
     int       export_scope;    // 0 all playlists, 1 selected playlists, 2 entire library
     std::vector<CBPlaylist *> export_playlists;

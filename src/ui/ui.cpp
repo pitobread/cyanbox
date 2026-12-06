@@ -1827,6 +1827,41 @@ static void autoload_tick(UiState *ui)
         cb_ctl_play_pause(&dv->ctl);
 }
 
+// The missing flags are right only while the volumes stand still: a library
+// path may point at a stick that is plugged in or out, and nothing else
+// notices the change (the load-time rescan is the only other one). Re-check
+// the flags when the removable set changes: a stat per track, never a
+// re-analysis. Every 30 frames, so the scan's cost is a /proc/mounts read.
+static void ui_volumes_tick(UiState *ui)
+{
+    if (ui->frame_no % 30 != 0)
+        return;
+    ui_scan_volumes(ui);
+    if (!ui->volumes_checked) {
+        // startup: the library's load already re-checked against the
+        // volumes as they stood then
+        ui->volumes_checked = true;
+        ui->volumes_seen = ui->volumes;
+        return;
+    }
+    if (ui->volumes == ui->volumes_seen)
+        return;
+    ui->volumes_seen = ui->volumes;
+    int n = cb_library_rescan_missing(&ui->app->lib);
+    if (n < 0) {
+        cb_app_set_status(ui->app, "Cannot rescan the library: %s", strerror(-n));
+        return;
+    }
+    if (n == 0)
+        return;
+    int missing = 0;
+    for (int i = 0; i < ui->app->lib.nb_tracks; i++)
+        missing += ui->app->lib.tracks[i]->missing;
+    cb_app_set_status(ui->app, "Volumes changed: %d track%s changed state; %d missing",
+                      n, n == 1 ? "" : "s", missing);
+    ui->app->rows_dirty = true;
+}
+
 bool cb_ui_frame(CBApp *app)
 {
     UiState *ui = ui_of(app);
@@ -1843,6 +1878,7 @@ bool cb_ui_frame(CBApp *app)
 
     follow_settings(ui);
     autoload_tick(ui);
+    ui_volumes_tick(ui);
     ui_link_decks_test_tick(ui);
     if (!ui->test_events.empty())
         test_events(ui);
