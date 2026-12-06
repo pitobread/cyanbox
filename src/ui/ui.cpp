@@ -1083,6 +1083,33 @@ static void menu_bar(UiState *ui)
             }
             ImGui::EndMenu();
         }
+        // A faint red line on the waveforms at every phrase from the grid's
+        // first beat, for the track's big structure (the drops, the
+        // sections). 0: off; 4 bars is the default, a 16-beat phrase in 4/4.
+        {
+            static const int choices[] = { 0, 1, 2, 4, 8, 16 };
+            static const char *const names[] = { "Off", "1 bar", "2 bars", "4 bars (16 beats)",
+                                                 "8 bars (32 beats)", "16 bars (64 beats)" };
+            int cur = cfg->phrase_bars;
+            bool known = false;
+            for (int i = 0; i < 6; i++)
+                known |= cur == choices[i];
+            if (ImGui::BeginMenu("Phrase markers")) {
+                for (int i = 0; i < 6; i++) {
+                    bool on = cur == choices[i];
+                    if (ImGui::MenuItem(names[i], nullptr, on) && !on) {
+                        cfg->phrase_bars = choices[i];
+                        ui_save_config(ui);
+                    }
+                }
+                if (!known) {
+                    char label[32];
+                    snprintf(label, sizeof(label), "Custom (%d bars)", cur);
+                    ImGui::MenuItem(label, nullptr, true);
+                }
+                ImGui::EndMenu();
+            }
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Grid tools", "Ctrl+G", app->decks[0].grid_edit)) {
             app->decks[0].grid_edit = !app->decks[0].grid_edit;

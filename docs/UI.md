@@ -78,7 +78,10 @@ The full width of the window. Rows, top to bottom:
    default pad colour), loop bands (translucent orange
    `#FF8C00` at 25 %, the active one at 45 %), the played part dimmed to
    55 %, the playhead (1 px white line, 2 px when playing). Click seeks;
-   drag scrubs. The 1-second ticks are not drawn.
+   drag scrubs. The 1-second ticks are not drawn. Phrase markers (View >
+   Phrase markers, `ui.phrase_bars`, default 4 bars; 0 off): a faint red
+   `#E83A30` at 50 % line at every phrase from the grid's first beat, the
+   track's big structure (the drops, the sections) at a glance.
 3. **Detail waveform** (220 at the player's natural height; it takes all
    the height the player has beyond its other rows): the detail tag
    (PWV7/PWV3/PWV5) scrolling under a fixed playhead (2 px, white, with a
@@ -89,7 +92,10 @@ The full width of the window. Rows, top to bottom:
    12 16 32 64 via mouse wheel over it or the `+`/`−` buttons at its right
    edge; `RST` resets to 12). Grid: beat lines in `#4C4C4C`, downbeats in
    `#9A9A9A` 1 px, with the bar number printed small above every downbeat
-   when ≥ 4 px apart; at 64 bars only downbeats are drawn. The lines are
+   when ≥ 4 px apart; at 64 bars only downbeats are drawn. The phrase
+   markers, as on the overview, are full-height faint red `#E83A30` at
+   50 % lines, 2 px, at every `ui.phrase_bars` bars from the grid's first
+   beat. The lines are
    the grid's beats as the stick gets them (`cb_grid_beats`), so a dynamic
    grid's measured beats are drawn where they are, each interval its
    own; the window's span in bars follows the local tempo. Cue markers as on
@@ -496,7 +502,7 @@ then lists the tracks whose files are not found and asks; when their folders
 are gone too it names them, as a drive not plugged in looks the same), Quit),
 **View** (waveform colour 3Band/Blue/RGB, key notation Classic/
 Alphanumeric, Traffic Light off/same key/related 1–3, detail waveform
-centred/half, grid tools; the waveform colour and the key notation are the
+centred/half, phrase markers off/1/2/4/8/16 bars, grid tools; the waveform colour and the key notation are the
 players' `device.waveform_color` and `device.key_display`: the items show
 those settings and a pick sets them, as the Player settings dialog's
 Device tab does, so they reach the stick too; Open Key is the command

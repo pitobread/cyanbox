@@ -293,6 +293,23 @@ void ui_overview(UiState *ui, int deck, ImVec2 a, ImVec2 b)
     if (dv->ctl.cue_point >= 0)
         cue_point_mark(dl, xof(dv->ctl.cue_point), b.y, PX(4), UI_ACCENT);
 
+    // Phrase markers (View > Phrase markers): a faint red line at every
+    // phrase_bars bars from the grid's first beat, the track's big structure
+    // at a glance (the drops, the sections) before a cue is set.
+    if (app->lib.cfg.phrase_bars > 0) {
+        int nb = 0;
+        const CBBeat *beats = ui_deck_beats(ui, deck, &nb);
+        if (beats && nb > 0) {
+            int phrase_beats = app->lib.cfg.phrase_bars * beats_per_bar(t);
+            for (int i = 0; i < nb; i += phrase_beats) {
+                float x = floorf(xof(beats[i].time)) + 0.5f;
+                if (x < a.x - 1 || x > b.x + 1)
+                    continue;
+                dl->AddLine(ImVec2(x, a.y + PX(5)), ImVec2(x, b.y), ui_alpha(UI_RED, 0.5f));
+            }
+        }
+    }
+
     // The playhead: 1 px, 2 px while playing.
     float px = floorf(xof(pos));
     float pw = st.playing ? PX(2) : PX(1);
@@ -495,9 +512,10 @@ void ui_detail(UiState *ui, int deck, ImVec2 a, ImVec2 b)
         }
 
         // The beat grid over the waveform: beats in #4C4C4C, downbeats in
-        // #9A9A9A, bar numbers above the downbeats. Beats closer than 4 px
-        // and every beat at 64 bars are left out; bar numbers are thinned
-        // to keep them legible. The lines, the cue lines and the loop's
+        // #9A9A9A, a faint red phrase line (View > Phrase markers) at every
+        // phrase_bars bars from the grid's first beat, bar numbers above the
+        // downbeats. Beats closer than 4 px and every beat at 64 bars are
+        // left out; bar numbers are thinned to keep them legible. The lines, the cue lines and the loop's
         // edges below are where they are to a fraction of a pixel
         // (cb_vbar_draw), as the waveform under them is: snapped to whole
         // pixels, they jumped a pixel at a time against the waveform as it
@@ -508,15 +526,23 @@ void ui_detail(UiState *ui, int deck, ImVec2 a, ImVec2 b)
             int label_every = 1;
             while (beat_px * bpb * label_every < PX(26))
                 label_every *= 2;
+            int phrase_beats = 0;
+            if (app->lib.cfg.phrase_bars > 0)
+                phrase_beats = app->lib.cfg.phrase_bars * bpb;
             for (int i = first_beat_at(beats, nb, w0 - spp); i < nb && beats[i].time <= w1 + spp; i++) {
                 bool down = beats[i].number == 1;
-                if (!down && !every_beat)
+                bool phrase = phrase_beats > 0 && i % phrase_beats == 0;
+                if (!down && !phrase && !every_beat)
                     continue;
                 float bx = xof(beats[i].time), x = floorf(bx) + 0.5f;
-                cb_vbar_draw(dl, bx - 0.5f, bx + 0.5f, top, b.y,
-                             down ? ui_alpha(UI_DOWNBEAT, 0.85f) : ui_alpha(UI_BEAT, 0.9f));
-                cb_vbar_draw(dl, bx - 0.5f, bx + 0.5f, a.y + PX(10), top,
-                             down ? UI_DOWNBEAT : UI_BEAT);
+                if (phrase)
+                    cb_vbar_draw(dl, bx - PX(1), bx + PX(1), a.y, b.y, ui_alpha(UI_RED, 0.5f));
+                if (down || every_beat) {
+                    cb_vbar_draw(dl, bx - 0.5f, bx + 0.5f, top, b.y,
+                                 down ? ui_alpha(UI_DOWNBEAT, 0.85f) : ui_alpha(UI_BEAT, 0.9f));
+                    cb_vbar_draw(dl, bx - 0.5f, bx + 0.5f, a.y + PX(10), top,
+                                 down ? UI_DOWNBEAT : UI_BEAT);
+                }
                 if (down) {
                     int bar = 0, bn = 0;
                     cb_grid_bar_of(&t->grid, beats[i].time + 1e-4, &bar, &bn);

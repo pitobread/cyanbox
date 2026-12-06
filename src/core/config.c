@@ -26,7 +26,7 @@
  *   color.pink ... color.purple    the legend: the words the tagging model
  *                                  picks a track's colour by (cyanbox/ml.h);
  *                                  unset: CB_TRACK_VIBE_* (cyanbox/colors.h)
- *   ui.detail_bars  ui.split_player  ui.split_tree  ui.traffic_light
+ *   ui.detail_bars  ui.phrase_bars   ui.split_player  ui.split_tree  ui.traffic_light
  *
  * Booleans are "true"/"false", numbers their shortest exact decimal form,
  * analysis.what the names `cyanbox analyze --what` takes ("beats,key,waves").
@@ -69,6 +69,7 @@ void cb_config_defaults(CBConfig *c)
         .export_onelibrary = true,
         .traffic_light     = "related3",
         .detail_bars       = 12,
+        .phrase_bars       = 4,
     };
 }
 
@@ -280,7 +281,8 @@ static int set_string(char **field, const char *value)
 /* CBConfig's own keys (not the My Settings), what each takes, and how it
  * is read. */
 typedef enum Kind {
-    K_BOOL, K_BPM, K_WHAT, K_NOTATION, K_TEXT, K_VIBE, K_TRAFFIC, K_BARS, K_BATCH, K_SPLIT, K_BACKGROUND,
+    K_BOOL, K_BPM, K_WHAT, K_NOTATION, K_TEXT, K_VIBE, K_TRAFFIC, K_BARS, K_PHRASE, K_BATCH, K_SPLIT,
+    K_BACKGROUND,
     K_FORMAT,
 } Kind;
 
@@ -316,6 +318,7 @@ static const struct {
     { "color.blue",              K_VIBE }, { "color.purple", K_VIBE },
     { "ui.traffic_light",        K_TRAFFIC },
     { "ui.detail_bars",          K_BARS },
+    { "ui.phrase_bars",          K_PHRASE },
     { "ui.split_player",         K_SPLIT },
     { "ui.split_tree",           K_SPLIT },
 };
@@ -355,6 +358,7 @@ const char *cb_config_takes(const char *key)
     case K_VIBE:     return "a description of at most " STR(CB_CONFIG_VIBE_MAX) " bytes";
     case K_TRAFFIC:  return "off, same, related1, related2 or related3";
     case K_BARS:     return "a whole number of bars from 1 to 1024";
+    case K_PHRASE:   return "a whole number of bars from 1 to 1024, or 0 for off";
     case K_BATCH:    return "a whole number from 1 to 4";
     case K_SPLIT:    return "a position, 0 or more (0: the default)";
     case K_BACKGROUND:
@@ -429,6 +433,11 @@ int cb_config_set(CBConfig *c, const char *key, const char *value)
         if (!reset && (!parse_double(value, &d) || d < 1 || d > 1024 || d != trunc(d)))
             return CB_ERROR(EINVAL);
         c->detail_bars = reset ? def.detail_bars : (int)d;
+        return 0;
+    case K_PHRASE:
+        if (!reset && (!parse_double(value, &d) || d < 0 || d > 1024 || d != trunc(d)))
+            return CB_ERROR(EINVAL);
+        c->phrase_bars = reset ? def.phrase_bars : (int)d;
         return 0;
     case K_BATCH:
         if (!reset && (!parse_double(value, &d) || d < 1 || d > 4 || d != trunc(d)))
@@ -596,7 +605,8 @@ static int put_group(CBLibrary *lib, const char *prefix, const CBKv *kv, int nb)
 int cb_library_config_save(CBLibrary *lib)
 {
     const CBConfig *c = &lib->cfg;
-    char bpm_min[32], bpm_max[32], what[32], bars[32], split_p[32], split_t[32], bt_batch[32];
+    char bpm_min[32], bpm_max[32], what[32], bars[32], phrase[32], split_p[32], split_t[32],
+         bt_batch[32];
     const struct {
         const char *key, *value;
     } rows[] = {
@@ -620,6 +630,7 @@ int cb_library_config_save(CBLibrary *lib)
         { "ml.model",                c->ml_model },
         { "ui.traffic_light",        c->traffic_light },
         { "ui.detail_bars",          cb_core_fmt_double(c->detail_bars, bars, sizeof(bars)) },
+        { "ui.phrase_bars",          cb_core_fmt_double(c->phrase_bars, phrase, sizeof(phrase)) },
         { "ui.split_player",         cb_core_fmt_double(c->split_player, split_p, sizeof(split_p)) },
         { "ui.split_tree",           cb_core_fmt_double(c->split_tree, split_t, sizeof(split_t)) },
     };

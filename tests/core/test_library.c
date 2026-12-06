@@ -174,7 +174,8 @@ static void test_create_and_add(void)
     free(db);
     CHECK(lib.nb_tracks == 0 && lib.root_folder && !lib.root_folder->nb_playlists);
     CHECK(lib.cfg.snap_bpm && lib.cfg.auto_cues && !strcmp(lib.cfg.key_notation, "classic"));
-    CHECK(lib.cfg.export_pdb && lib.cfg.export_onelibrary && lib.cfg.detail_bars == 12);
+    CHECK(lib.cfg.export_pdb && lib.cfg.export_onelibrary && lib.cfg.detail_bars == 12 &&
+          lib.cfg.phrase_bars == 4);
     CHECK(!strcmp(lib.cfg.traffic_light, "related3"));
     CHECK(!lib.cfg.nb_player && !lib.cfg.nb_mixer && !lib.cfg.nb_device);
     CHECK(!lib.cfg.import_comment);
@@ -299,6 +300,7 @@ static void test_edit_and_reopen(void)
     lib.cfg.device_name = cb_strdup("MY STICK");
     lib.cfg.audio_sink = cb_strdup("cyanbox-null");
     lib.cfg.detail_bars = 16;
+    lib.cfg.phrase_bars = 8;
     lib.cfg.split_tree = 0.25f;
     snprintf(lib.cfg.traffic_light, sizeof(lib.cfg.traffic_light), "related1");
     lib.cfg.player = calloc(2, sizeof(CBKv));
@@ -398,7 +400,7 @@ static void test_edit_and_reopen(void)
     CHECK(cfg->background_color == 8);
     CHECK(cfg->bpm_min == 70 && cfg->bpm_max == 180.5 && !cfg->snap_bpm && cfg->auto_cues);
     CHECK(cfg->export_format == CB_STICK_MP3 && cfg->export_pdb && cfg->detail_bars == 16 &&
-          cfg->split_tree == 0.25f);
+          cfg->phrase_bars == 8 && cfg->split_tree == 0.25f);
     CHECK_STR(cfg->device_name, "MY STICK");
     CHECK_STR(cfg->audio_sink, "cyanbox-null");
     CHECK_STR(cfg->traffic_light, "related1");
@@ -1424,6 +1426,11 @@ static void test_config_set(void)
     CHECK(cb_config_set(&c, "export.key_notation", "open") == 0 && !strcmp(c.key_notation, "open"));
     CHECK(cb_config_set(&c, "ui.detail_bars", "0") == CB_ERROR(EINVAL) && c.detail_bars == 12);
     CHECK(cb_config_set(&c, "ui.detail_bars", "16") == 0 && c.detail_bars == 16);
+    CHECK(cb_config_set(&c, "ui.phrase_bars", "8") == 0 && c.phrase_bars == 8);
+    CHECK(cb_config_set(&c, "ui.phrase_bars", "0") == 0 && !c.phrase_bars);
+    CHECK(cb_config_set(&c, "ui.phrase_bars", "-1") == CB_ERROR(EINVAL) && !c.phrase_bars);
+    CHECK(cb_config_set(&c, "ui.phrase_bars", "1025") == CB_ERROR(EINVAL) && !c.phrase_bars);
+    CHECK(cb_config_set(&c, "ui.phrase_bars", "") == 0 && c.phrase_bars == 4);
     CHECK(cb_config_set(&c, "ui.traffic_light", "loud") == CB_ERROR(EINVAL));
     CHECK(cb_config_set(&c, "audio.sink", "sink") == 0 && !strcmp(c.audio_sink, "sink"));
     CHECK(cb_config_set(&c, "audio.sink", "") == 0 && !c.audio_sink);
@@ -1447,9 +1454,11 @@ static void test_config_set(void)
     CHECK(cb_library_setting_set(&lib, "analysis.snap_bpm", "") == 0);
     CHECK(cb_library_setting_set(&lib, "analysis.auto_cues", "maybe") == 0);
     CHECK(cb_library_setting_set(&lib, "ui.detail_bars", "8") == 0);
+    CHECK(cb_library_setting_set(&lib, "ui.phrase_bars", "16") == 0);
     cb_library_close(&lib);
     CHECK(cb_library_open(&lib, dir) == 0);
-    CHECK(lib.cfg.snap_bpm && lib.cfg.auto_cues && lib.cfg.detail_bars == 8);
+    CHECK(lib.cfg.snap_bpm && lib.cfg.auto_cues && lib.cfg.detail_bars == 8 &&
+          lib.cfg.phrase_bars == 16);
     cb_library_close(&lib);
     test_rm_rf(dir);
     free(dir);
