@@ -1,0 +1,101 @@
+/* Copyright © 2026, Lynne. BSD-2-Clause, see LICENSE.md. */
+
+#ifndef CYANBOX_WILDCHILD_H
+#define CYANBOX_WILDCHILD_H
+
+/* Wildchild: batch loudness normalisation and dynamics processing
+ * (Project Wildchild), the consistent beatmatching loudness of a well
+ * prepared library without harsh digital clipping.
+ *
+ * M1 measures: EBU R128 integrated loudness (LUFS-I), the 95th percentile
+ * of the 3-second short-term loudness (LUFS-S), the effective loudness
+ * (their 0.5/0.5 blend: a track with a long quiet intro and heavy drops
+ * must not be under-gained), the 4x-oversampled true peak, and the
+ * evidence of flat-topped digital clipping. The processing stages
+ * (de-clip, saturation, the 4x true-peak limiter) and the re-encode come
+ * on top of this; every setting they need already lives in
+ * CBWildchildConfig, hardcoded CDJ-safe, so a settings panel later only
+ * has to edit the struct.
+ *
+ * Audio is decoded, on the players' timeline (cyanbox/audio.h); nothing
+ * here reads a file except cb_wildchild_analyse_file. Thread safe: each
+ * call owns its state, so the library can run many tracks at once. */
+
+#include "cyanbox/audio.h"
+
+/* The V1 presets: fixed targets, the rest of the pipeline hardcoded.
+ * -1.0 dBTP is the CDJ/encoder ceiling; Big Boost trades 0.5 dB of it for
+ * size. */
+enum CBWildchildPreset {
+    CB_WILD_PRESET_BALANCED = 0,    /* -11.0 LUFS, -1.0 dBTP */
+    CB_WILD_PRESET_FESTIVAL = 1,    /* -9.0 LUFS, -1.0 dBTP */
+    CB_WILD_PRESET_BIG_BOOST = 2,   /* -7.5 LUFS, -0.5 dBTP */
+};
+/* The preset's words (balanced, festival, big-boost); NULL when unknown. */
+const char *cb_wildchild_preset_name(int preset);
+/* The preset by its words, case-insensitive; -1 when unknown. */
+int  cb_wildchild_preset_parse(const char *name);
+
+/* Every Wildchild setting, the preset's two targets and the DSP internals
+ * hardcoded CDJ-safe (a V2 settings panel edits this struct; nothing
+ * outside it changes). */
+typedef struct CBWildchildConfig {
+    int    preset;              /* one of CBWildchildPreset */
+    double target_lufs;         /* the integrated loudness to land on */
+    double true_peak_dbtp;      /* the brickwall's ceiling (dBTP) */
+    /* The stages, hardcoded for now (M1 reads only the de-clip pair). */
+    double declip_threshold_db;  /* -0.1: at/over this (dBFS) a sample is
+                                   clipping evidence (a flat-topped peak) */
+    int    declip_min_run;       /* 3: a run of this many consecutive
+                                   over-threshold samples is a clipped peak */
+    double saturation_drive;     /* 0.10: the tanh stage's drive, ~10 % */
+    double limiter_lookahead_ms; /* 5.0 */
+    double limiter_release_ms;   /* 100.0: the gain-reduction release */
+    int    limiter_oversampling; /* 4: the true-peak limiter's factor */
+    double max_boost_db;         /* 12.0: the makeup gain's cap (a badly
+                                   recorded track must not get its noise
+                                   floor raised with it) */
+    /* The effective loudness: the 95th percentile of the 3-second
+     * short-term loudness, blended with the integrated. */
+    double st_percentile;        /* 95 */
+    double st_weight;            /* 0.5: effective = (1-w)*I + w*S */
+} CBWildchildConfig;
+/* The preset's defaults, every field set; an unknown preset is Balanced. */
+void cb_wildchild_config_default(CBWildchildConfig *cfg, int preset);
+
+/* A track's loudness, measured. The -HUGE_VAL fields are silent: the
+ * integrated (and, with it, the effective) is -HUGE_VAL when the track's
+ * gate never opens, the percentile when no 3-second window filled. */
+typedef struct CBWildchildLoudness {
+    double  lufs_integrated;   /* EBU R128 I (LUFS) */
+    double  lufs_short_p95;    /* the 95th percentile of the 3-s short-term */
+    double  lufs_effective;    /* (1-w)*I + w*S as the config says */
+    double  true_peak_db;      /* the max true peak, dBTP, 4x oversampled */
+    double  sample_peak_db;    /* the max sample peak, dBFS */
+    double  duration;          /* seconds */
+    int     rate, channels;
+    int64_t nb_frames;
+    int64_t n_clipped_runs;     /* runs of at least declip_min_run
+                                  consecutive samples at/over the
+                                  declip threshold, all channels */
+    int64_t max_clipped_run;    /* the longest of them in samples, 0 none */
+    int64_t n_clipped_samples;  /* samples at/over the threshold, all
+                                  channels (runs of any length) */
+} CBWildchildLoudness;
+
+/* The loudness of decoded audio (cyanbox/audio.h CBAudio, 1 or 2
+ * channels), through libebur128 (EBUR128_MODE_I | _S | _TRUE_PEAK):
+ * integrated, the short-term's 95th percentile, the effective blend, the
+ * true peak (per channel, the max) and the sample peak, plus the
+ * clip-run evidence. -EINVAL for audio that is not 1 or 2 channels (the
+ * mixers and the decks only are), -ENOMEM when the meter cannot be
+ * built. cfg may be NULL (Balanced's defaults). */
+int cb_wildchild_loudness(const CBAudio *audio, const CBWildchildConfig *cfg,
+                          CBWildchildLoudness *out);
+/* The same, over a file: decoded whole, native channels (more than two
+ * mixed to stereo) and rate, as the players hear it. The decode's errors
+ * (a missing file, an unreadable one) come through as they are. */
+int cb_wildchild_analyse_file(const char *path, const CBWildchildConfig *cfg,
+                              CBWildchildLoudness *out);
+
+#endif /* CYANBOX_WILDCHILD_H */

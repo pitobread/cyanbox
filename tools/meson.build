@@ -28,3 +28,12 @@ executable('cyanbox-ml', 'cyanbox-ml.c',
     include_directories: cb_inc,
     dependencies: [ cb_ml_dep, cb_audio_dep, m_dep ],
 )
+
+# cyanbox-wildchild: Wildchild's loudness and true-peak measurement for
+# files (wildchild module).
+if ebur128_dep.found()
+    executable('cyanbox-wildchild', 'cyanbox-wildchild.c',
+        include_directories: cb_inc,
+        dependencies: [ cb_wildchild_dep, m_dep ],
+    )
+endif
