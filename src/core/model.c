@@ -44,7 +44,15 @@ void cb_cue_attach_to_grid(CBCue *c, const CBGrid *grid)
         c->loop_beats = NAN;
         return;
     }
-
+    /* A point before the grid's first beat is off the grid: it keeps its
+     * time as an absolute position, loop and all. (Its index would name a
+     * point of the grid's line before the first beat, and a grid edit
+     * would carry it away from where the user placed it.) */
+    if (c->time < grid->sections[0].start) {
+        c->grid_beat = NAN;
+        c->loop_beats = NAN;
+        return;
+    }
     c->grid_beat = snap(cb_grid_time_to_beat(grid, c->time), 1.0);
     c->time = cb_grid_beat_to_time(grid, c->grid_beat);
     if (cb_cue_is_loop(c)) {
@@ -403,12 +411,13 @@ void cb_track_resolve_cues(CBTrack *t)
     }
 }
 
-/* A renumber-only grid edit (a downbeat set, a new bar 1) changes which
- * beat is index 0 without moving any beat: re-express each musical cue's
- * index in the grid's new frame so it keeps the time the user placed it
- * on, instead of being carried by the moved reference downbeat. (For the
- * opposite case, when the beats themselves moved, cb_track_resolve_cues
- * keeps the index and the cue follows the grid.) */
+/* A downbeat set or a new bar 1 changes which beat is index 0, moving
+ * the beats by less than half a beat when the point is before the grid's
+ * first beat (the first section grows back to it): re-express each
+ * musical cue's index from its time so it stays on the beat the user
+ * placed it on, instead of being carried by the moved reference
+ * downbeat. (For the other edits, when the beats themselves moved,
+ * cb_track_resolve_cues keeps the index and the cue follows the grid.) */
 void cb_track_reanchor_cues(CBTrack *t)
 {
     if (!cb_grid_valid(&t->grid))

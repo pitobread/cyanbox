@@ -822,18 +822,20 @@ static void keep_anchor(CBGrid *g)
 }
 
 /* Make t the downbeat that is bar 1: the grid renumbers from t (the
- * nearest beat becomes the downbeat) and t becomes the anchor. No beat
- * is added or removed: a point before t stays in the grid, so the
- * anchor can be moved back to it later. */
+ * nearest beat becomes the downbeat) and t becomes the anchor. A point
+ * before the grid's first beat moves the grid to it first, so the anchor
+ * is exactly at t. No beat after t is added or removed: a point before
+ * t stays in the grid, so the anchor can be moved back to it later. */
 void cb_grid_set_bar_one(CBGrid *g, double t)
 {
     if (!cb_grid_valid(g) || !isfinite(t))
         return;
+    bool before = t < g->sections[0].start;
     Sec s;
     int64_t k;
     Beat b = nearest(g, t, &s, &k);
     cb_grid_set_downbeat(g, t);
-    g->bar_one = b.time;
+    g->bar_one = before ? t : b.time;
 }
 
 /* ----------------------------------------------------------------- edits */
@@ -1035,10 +1037,60 @@ static Beat nearest(const CBGrid *g, double t, Sec *s, int64_t *k)
     return b;
 }
 
+/* Grow the grid back to t, m beats before its first: t becomes the first
+ * beat, the downbeat. A straight first section simply grows; a measured
+ * first beat keeps its time and a straight run at its tempo is inserted
+ * before it. The sections after the first keep their beats (the caller
+ * has shifted the grid onto t's line) and their named bar positions are
+ * re-expressed for the m beats added before them, so the count runs on
+ * through them. (A beat of 0 is a continuation and needs no re-expr.) */
+static void extend_first(CBGrid *g, double t, int64_t m)
+{
+    CBTempoSection *s0 = &g->sections[0];
+    int bpb = g->beats_per_bar;
+    int b0 = s0->beat >= 1 && s0->beat <= bpb ? s0->beat : 1;
+    if (s0->measured) {
+        /* A measured first beat keeps its time: a straight run at its
+         * tempo is inserted before it. (On a failed allocation the
+         * section is straightened in place instead.) */
+        if (cb_grid_add_section(g, t, s0->bpm, 1) < 0)
+            s0->measured = false;
+    }
+    if (!s0->measured) {
+        s0->start = t;
+        s0->beat = 1;
+    }
+    for (int i = 1; i < g->nb_sections; i++) {
+        int b = g->sections[i].beat;
+        if (b >= 1 && b <= bpb)
+            g->sections[i].beat = (int)floor_mod((int64_t)(b - b0) + m, bpb) + 1;
+    }
+}
+
 void cb_grid_set_downbeat(CBGrid *g, double t)
 {
     if (!cb_grid_valid(g) || !isfinite(t))
         return;
+    /* A point before the grid's first beat: the grid's line moves onto it
+     * (the smallest shift, less than half a beat) and the first section
+     * grows back to it, the new downbeat. The beats the grid already had
+     * keep their spacing and their count, now run on from the new first
+     * beat. (The grid's first beat is where the music starts, not where
+     * the track does: the music may begin mid-count.) */
+    if (t < g->sections[0].start) {
+        double period = 60.0 / g->sections[0].bpm;
+        int64_t m = llround((g->sections[0].start - t) / period);
+        double delta = t - (g->sections[0].start - (double)m * period);
+        if (delta != 0.0)
+            cb_grid_shift(g, delta);
+        if (m > 0) {
+            extend_first(g, t, m);
+            keep_anchor(g);
+            return;
+        }
+        /* m == 0: the shift has put t on the first beat itself; it is
+         * made the downbeat below as any in-grid point would be. */
+    }
     Sec s;
     int64_t k;
     nearest(g, t, &s, &k);

@@ -400,6 +400,136 @@ static void test_bar_one(void)
     cb_grid_free(&l);
 }
 
+/* A downbeat set before the grid's first beat moves the grid's line onto
+ * the point (by less than half a beat) and grows the first section back
+ * to it: the point is the first beat, the downbeat, and the count the
+ * grid already had runs on from it, later sections re-expressed. */
+static void test_downbeat_before_start(void)
+{
+    int bar, beat;
+    /* The line lands on the point without a shift (m = 1): the old first
+     * beat becomes beat 2. */
+    CBGrid g = grid(1, (CBTempoSection[]) { { 0.5, 120.0, 1 } });
+    cb_grid_set_downbeat(&g, 0.0);
+    CHECK(g.sections[0].start == 0.0 && g.sections[0].beat == 1);
+    CBBeat *b;
+    int nb;
+    CHECK(cb_grid_beats(&g, 3.0, &b, &nb) == 0 && nb == 6);
+    static const int numbers[] = { 1, 2, 3, 4, 1, 2 };
+    for (int i = 0; i < nb && i < 6; i++)
+        CHECK(b[i].time == 0.5 * i && b[i].number == numbers[i]);
+    free(b);
+    cb_grid_bar_of(&g, 0.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_bar_of(&g, 2.0, &bar, &beat);
+    CHECK(bar == 2 && beat == 1);
+    CHECK(cb_grid_quantize(&g, 0.1) == 0.0);
+    CHECK(cb_grid_time_to_beat(&g, 0.0) == 0.0);
+    cb_grid_free(&g);
+
+    /* The point is off the line: the grid shifts onto it (by 0.2 s) and
+     * grows back by one beat. */
+    g = grid(1, (CBTempoSection[]) { { 0.7, 120.0, 1 } });
+    cb_grid_set_downbeat(&g, 0.0);
+    CHECK(g.sections[0].start == 0.0 && g.sections[0].beat == 1);
+    CHECK(cb_grid_quantize(&g, 0.2) == 0.0);
+    CHECK(cb_grid_quantize(&g, 0.8) == 1.0);
+    cb_grid_free(&g);
+
+    /* Two sections: the first grows, the second keeps its time and its
+     * count, re-expressed for the added beats (m = 2: 1 -> 3). The new
+     * downbeat is before 0, so it is the pickup bar 0's; bar 1 is the
+     * first downbeat at or after 0, as always. */
+    g = grid(2, (CBTempoSection[]) { { 0.0, 120.0, 1 }, { 4.0, 120.0, 1 } });
+    cb_grid_set_downbeat(&g, -1.0);
+    CHECK(g.nb_sections == 2);
+    CHECK(g.sections[0].start == -1.0 && g.sections[0].beat == 1);
+    CHECK(g.sections[1].start == 4.0 && g.sections[1].beat == 3);
+    cb_grid_bar_of(&g, -1.0, &bar, &beat);
+    CHECK(bar == 0 && beat == 1);
+    cb_grid_bar_of(&g, 1.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_bar_of(&g, 4.0, &bar, &beat);
+    CHECK(bar == 2 && beat == 3);
+    cb_grid_bar_of(&g, 4.5, &bar, &beat);
+    CHECK(bar == 2 && beat == 4);
+    cb_grid_bar_of(&g, 5.0, &bar, &beat);
+    CHECK(bar == 3 && beat == 1);
+    cb_grid_free(&g);
+
+    /* m not a multiple of the bar: the second section's named beat
+     * re-expresses by one (m = 1: 1 -> 2). */
+    g = grid(2, (CBTempoSection[]) { { 0.0, 120.0, 1 }, { 4.0, 120.0, 1 } });
+    cb_grid_set_downbeat(&g, -0.5);
+    CHECK(g.sections[0].start == -0.5 && g.sections[0].beat == 1);
+    CHECK(g.sections[1].start == 4.0 && g.sections[1].beat == 2);
+    cb_grid_bar_of(&g, 4.0, &bar, &beat);
+    CHECK(bar == 2 && beat == 2);
+    cb_grid_bar_of(&g, 4.5, &bar, &beat);
+    CHECK(bar == 2 && beat == 3);
+    cb_grid_free(&g);
+
+    /* A point within half a beat of the first beat (m = 0): the grid
+     * shifts the first beat onto it; no beat is added. */
+    g = grid(1, (CBTempoSection[]) { { 0.25, 120.0, 3 } });
+    cb_grid_set_downbeat(&g, 0.125);
+    CHECK(g.sections[0].start == 0.125 && g.sections[0].beat == 1);
+    CHECK(cb_grid_quantize(&g, 0.3) == 0.125);
+    CHECK(cb_grid_quantize(&g, 0.5) == 0.625);
+    cb_grid_free(&g);
+
+    /* A measured first beat keeps its time: a straight run at its tempo
+     * is inserted before it, the downbeat at the point; the measured beat
+     * and the section after it re-express their counts. */
+    CBGrid m = { .beats_per_bar = 4 };
+    CHECK(cb_grid_add_beat(&m, 2.0, 120.0, 1) == 0);
+    CHECK(cb_grid_add_section(&m, 2.5, 120.0, 2) == 1);
+    cb_grid_set_downbeat(&m, 1.0);
+    CHECK(m.nb_sections == 3);
+    CHECK(m.sections[0].start == 1.0 && m.sections[0].beat == 1 && !m.sections[0].measured);
+    CHECK(m.sections[1].start == 2.0 && m.sections[1].beat == 3 && m.sections[1].measured);
+    CHECK(m.sections[2].start == 2.5 && m.sections[2].beat == 4);
+    cb_grid_bar_of(&m, 1.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_bar_of(&m, 2.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 3);
+    cb_grid_bar_of(&m, 2.5, &bar, &beat);
+    CHECK(bar == 1 && beat == 4);
+    cb_grid_bar_of(&m, 3.0, &bar, &beat);
+    CHECK(bar == 2 && beat == 1);
+    cb_grid_free(&m);
+
+    /* SET BAR 1 before the first beat: the anchor is exactly at the
+     * point, the grid grown back to it. */
+    g = grid(1, (CBTempoSection[]) { { 1.0, 120.0, 1 } });
+    cb_grid_set_bar_one(&g, 0.0);
+    CHECK(g.bar_one == 0.0);
+    CHECK(g.sections[0].start == 0.0 && g.sections[0].beat == 1);
+    cb_grid_bar_of(&g, 0.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_bar_of(&g, 1.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 3);
+    CHECK(cb_grid_bar_time(&g, 1, 1) == 0.0);
+    cb_grid_free(&g);
+
+    /* The bar 1 anchor re-derives to a downbeat when the growth moves it
+     * off one (m = 5 is not a multiple of the bar): the anchor's bar is
+     * bar 1, the bars before it count backwards. */
+    g = grid(1, (CBTempoSection[]) { { 2.5, 120.0, 1 } });
+    cb_grid_set_bar_one(&g, 4.5);
+    CHECK(g.bar_one == 4.5);
+    cb_grid_set_downbeat(&g, 0.0);
+    CHECK(g.sections[0].start == 0.0 && g.sections[0].beat == 1);
+    CHECK(g.bar_one == 6.0);
+    cb_grid_bar_of(&g, 6.0, &bar, &beat);
+    CHECK(bar == 1 && beat == 1);
+    cb_grid_bar_of(&g, 4.0, &bar, &beat);
+    CHECK(bar == 0 && beat == 1);
+    cb_grid_bar_of(&g, 0.0, &bar, &beat);
+    CHECK(bar == -2 && beat == 1);
+    cb_grid_free(&g);
+}
+
 static void test_edits(void)
 {
     CBGrid g;
@@ -1345,6 +1475,7 @@ int main(void)
     test_grid_start();
     test_start_at();
     test_bar_one();
+    test_downbeat_before_start();
     test_lock();
     test_edits();
     test_exact();
