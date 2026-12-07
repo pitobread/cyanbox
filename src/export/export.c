@@ -1963,6 +1963,16 @@ static int learn(CBPlan *plan, const bool *skip, const Record *old, Learnt *lear
             if (stat(t->source, &st) == 0) {
                 m->src_size = st.st_size;
                 m->src_mtime = st.st_mtime;
+                /* Not encoded this run: what is on the stick was kept by
+                 * on_stick, a copy of the source's bytes (or the source
+                 * itself, when it lives on the stick). The file there is
+                 * the source, so the record and the track's numbers are
+                 * the file's own; left zero they make the duration zero
+                 * and the .DAT an empty grid. */
+                if (m->size == 0)
+                    m->size = st.st_size;
+                if (m->frames == 0 && t->probe.total_samples > 0)
+                    m->frames = t->probe.total_samples;
             }
             if (t->encode.format == CB_ENCODE_FLAC) {
                 seeks_of(&e->flac, m);
@@ -1976,9 +1986,11 @@ static int learn(CBPlan *plan, const bool *skip, const Record *old, Learnt *lear
         if (!m->path)
             return CB_ERROR(ENOMEM);
         t->file_size = m->size;
-        t->total_samples = t->probe.total_samples = m->frames;
-        if (t->sample_rate > 0)
-            t->duration = t->probe.duration = (double)m->frames / t->sample_rate;
+        if (m->frames > 0) {
+            t->total_samples = t->probe.total_samples = m->frames;
+            if (t->sample_rate > 0)
+                t->duration = t->probe.duration = (double)m->frames / t->sample_rate;
+        }
     }
     return 0;
 }

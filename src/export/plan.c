@@ -884,8 +884,11 @@ static int walk_playlists(const CBPlaylistFolder *f, uint32_t parent, CBPlan *pl
 static bool stored_probe(const CBTrack *t, CBProbe *p, int64_t *file_size)
 {
     struct stat st;
-    if (!t->codec[0] || t->sample_rate <= 0 || t->file_size <= 0 || !t->mtime ||
-        stat(t->path, &st) < 0 || st.st_size != t->file_size || (int64_t)st.st_mtime != t->mtime)
+    /* A row without a duration would make the grid empty (the .DAT's
+     * PQTZ is built to it), so treat it as unprobed and read the file. */
+    if (!t->codec[0] || t->sample_rate <= 0 || t->file_size <= 0 || t->duration <= 0 ||
+        !t->mtime || stat(t->path, &st) < 0 || st.st_size != t->file_size ||
+        (int64_t)st.st_mtime != t->mtime)
         return false;
     *p = (CBProbe) {
         .duration      = t->duration,
