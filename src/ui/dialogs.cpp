@@ -424,6 +424,34 @@ static void analysis_settings(UiState *ui)
     }
     ImGui::TextDisabled("Waveforms are always made.");
 
+    ImGui::SeparatorText("Wildchild");
+    bool wce = cfg->wildchild_enabled;
+    if (ImGui::Checkbox("Process files on import", &wce)) {
+        cfg->wildchild_enabled = wce;
+        changed = true;
+    }
+    ImGui::SetItemTooltip("Re-encodes each imported file in place to the preset's loudness "
+                          "with its peak held CDJ-safe (and the clips rebuilt); the analysis "
+                          "runs on the result. A file that cannot be re-encoded is left as it "
+                          "is and the import goes on; processed files are not touched again.");
+    ImGui::BeginDisabled(!cfg->wildchild_enabled);
+    static const char *const wc_presets[] = { "Balanced (-11 LUFS)", "Festival (-9 LUFS)",
+                                              "Big Boost (-7.5 LUFS)" };
+    int wc_preset = cfg->wildchild_preset;
+    if (wc_preset < 0 || wc_preset >= (int)(sizeof(wc_presets) / sizeof(wc_presets[0])))
+        wc_preset = 0;
+    ImGui::SetNextItemWidth(PX(200));
+    if (ImGui::BeginCombo("Preset", wc_presets[wc_preset])) {
+        for (size_t i = 0; i < sizeof(wc_presets) / sizeof(wc_presets[0]); i++) {
+            if (ImGui::Selectable(wc_presets[i], (int)i == wc_preset)) {
+                cfg->wildchild_preset = (int)i;
+                changed = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::EndDisabled();
+
     int bt_batch = cfg->beatthis_batch;
     if (bt_batch < 1 || bt_batch > 4)
         bt_batch = 1;

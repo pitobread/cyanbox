@@ -214,6 +214,15 @@ unsigned cb_app_analysis_stale(const CBApp *app, const CBTrack *t);
  * asked; a locked grid never needs beats unless force, stale or not; a
  * missing file needs nothing (it cannot be read). Needs only app->lib. */
 unsigned cb_app_analysis_needed(const CBApp *app, const CBTrack *t, unsigned what, bool force);
+/* Wildchild at the import (cyanbox/wildchild.h, wildchild.* in the config):
+ * when it is on, the track's file is processed in place with the config's
+ * preset and its row is refreshed (the id, grid, cues and playlists stay;
+ * the file's facts and the marker, wc_preset, are updated). Skipped (0) when
+ * it is off or the track is already marked. A file that cannot be re-encoded
+ * or that fails the chain is left byte for byte: warned, no marker (the
+ * next import tries again), and the import goes on. 0 when it did it or
+ * skipped, -ERR otherwise (the file is untouched). */
+int  cb_app_wildchild_track(CBApp *app, CBTrack *t);
 int  cb_app_add_path(CBApp *app, const char *path);  /* add + queue analysis */
 void cb_app_save_track(CBApp *app, CBTrack *t);      /* to the library now */
 void cb_app_set_status(CBApp *app, const char *fmt, ...) CB_PRINTF(2, 3);

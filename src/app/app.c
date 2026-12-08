@@ -68,6 +68,9 @@
 #include "cyanbox/mpris.h"
 #include "cyanbox/notation.h"
 #include "cyanbox/thread.h"
+#ifdef CYANBOX_WILDCHILD
+#include "cyanbox/wildchild.h"
+#endif
 
 #include "applink.h"
 
@@ -1195,6 +1198,43 @@ static int queue_analysis(CBApp *app, CBTrack *t, unsigned what, bool force, boo
     return 1;
 }
 
+int cb_app_wildchild_track(CBApp *app, CBTrack *t)
+{
+#ifndef CYANBOX_WILDCHILD
+    (void) app;
+    (void) t;
+    return 0;  /* the feature is off: never processed */
+#else
+    if (!t || t->missing)
+        return CB_ERROR(ENOENT);
+    CBConfig *cfg = &app->lib.cfg;
+    if (!cfg->wildchild_enabled || t->wc_preset[0])
+        return 0;
+
+    int preset = CB_CLAMP(cfg->wildchild_preset, 0, 2);
+    CBWildchildConfig wc;
+    cb_wildchild_config_default(&wc, preset);
+    CBWildchildProcessReport r;
+    int ret = cb_wildchild_process_file(t->path, t->path, &wc, &r);
+    if (ret < 0) {
+        char name[128];
+        cb_warn("wildchild: %s: %s", track_name(t, name, sizeof(name)), strerror(-ret));
+        return ret;
+    }
+    /* The file is Wildchild's now: mark the row (the marker rides the
+     * refresh) and refresh the file's facts (the id, the grid, the cues
+     * and the playlists stay). */
+    snprintf(t->wc_preset, sizeof(t->wc_preset), "%s", cb_wildchild_preset_name(preset));
+    if ((ret = cb_library_refresh_track(&app->lib, t)) < 0)
+        return ret;
+    char name[128];
+    cb_app_set_status(app, "Wildchild: %s to %s, %g LUFS, peak %g dBTP",
+                      track_name(t, name, sizeof(name)), cb_wildchild_preset_name(preset),
+                      r.lufs_integrated, r.true_peak_db);
+    return 0;
+#endif
+}
+
 int cb_app_analyse_track(CBApp *app, CBTrack *t, unsigned what, bool force)
 {
     if (!t)
@@ -2036,7 +2076,13 @@ int cb_app_add_path(CBApp *app, const char *path)
     int queued = 0;
     for (size_t i = 0; i < ctx.ids.nb; i++) {
         CBTrack *t = cb_library_find_id(&app->lib, *(uint64_t *)cb_array_at(&ctx.ids, i));
-        if (t && queue_analysis(app, t, CB_ANALYSE_ALL, false, false) > 0)
+        if (!t)
+            continue;
+        /* Wildchild first (in place), so the analysis hears the
+         * processed file; a failure is already warned, and the import
+         * goes on. */
+        cb_app_wildchild_track(app, t);
+        if (queue_analysis(app, t, CB_ANALYSE_ALL, false, false) > 0)
             queued++;
     }
 

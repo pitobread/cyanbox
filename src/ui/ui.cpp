@@ -2016,6 +2016,10 @@ if (ui->import_cursor < ui->pending_imports.size()) {
             if (t) {
                 ui->import_added++;
                 batch_added++;
+                /* Wildchild first (in place), so the analysis hears the
+                 * processed file; a failure is already warned, and the
+                 * import goes on. */
+                cb_app_wildchild_track(app, t);
                 cb_app_analyse_track(app, t, app->lib.cfg.analyse_what, false);
             } else {
                 ui->import_failed++;
