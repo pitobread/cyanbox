@@ -392,6 +392,13 @@ static void track_menu(UiState *ui)
         std::vector<uint64_t> ids = menu_tracks(ui, t);
         cb_app_tag_tracks(app, ids.data(), (int)ids.size());
     }
+    // Wildchild on demand: the selection through the chain with the
+    // config's preset, whatever the import's switch says; a marked track
+    // runs again and the marker takes the preset's name.
+    if (ImGui::MenuItem("Process with Wildchild", nullptr, false, !t->missing)) {
+        std::vector<uint64_t> ids = menu_tracks(ui, t);
+        cb_app_wildchild_tracks(app, ids.data(), (int)ids.size());
+    }
     ImGui::Separator();
     if (ImGui::BeginMenu("Set colour")) {
         // The info panel's swatches; every selected track takes the one

@@ -223,6 +223,16 @@ unsigned cb_app_analysis_needed(const CBApp *app, const CBTrack *t, unsigned wha
  * next import tries again), and the import goes on. 0 when it did it or
  * skipped, -ERR otherwise (the file is untouched). */
 int  cb_app_wildchild_track(CBApp *app, CBTrack *t);
+/* Wildchild on demand (the track's context menu): each listed track is
+ * processed in place with the config's preset, whatever wildchild.enabled
+ * says and whether the row is already marked (re-processing: the chain
+ * runs again and the marker takes the current preset's name). Unknown ids
+ * and missing files are skipped; a file the encoder will not take is left
+ * byte for byte (warned, no marker) and the batch goes on. 0 when every
+ * present file was processed, the last encoder's error otherwise; the
+ * status bar reports the summary, the id, grid, cues and playlists stay.
+ */
+int  cb_app_wildchild_tracks(CBApp *app, const uint64_t *ids, int n);
 int  cb_app_add_path(CBApp *app, const char *path);  /* add + queue analysis */
 void cb_app_save_track(CBApp *app, CBTrack *t);      /* to the library now */
 void cb_app_set_status(CBApp *app, const char *fmt, ...) CB_PRINTF(2, 3);

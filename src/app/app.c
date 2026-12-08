@@ -1198,20 +1198,13 @@ static int queue_analysis(CBApp *app, CBTrack *t, unsigned what, bool force, boo
     return 1;
 }
 
-int cb_app_wildchild_track(CBApp *app, CBTrack *t)
+#ifdef CYANBOX_WILDCHILD
+/* The run itself: process `t` in place with `preset`, mark the row (the
+ * marker rides the refresh) and refresh the file's facts (the id, the
+ * grid, the cues and the playlists stay). 0 when the file is Wildchild's,
+ * -ERR otherwise (the file is untouched, no marker). */
+static int wildchild_run(CBApp *app, CBTrack *t, int preset)
 {
-#ifndef CYANBOX_WILDCHILD
-    (void) app;
-    (void) t;
-    return 0;  /* the feature is off: never processed */
-#else
-    if (!t || t->missing)
-        return CB_ERROR(ENOENT);
-    CBConfig *cfg = &app->lib.cfg;
-    if (!cfg->wildchild_enabled || t->wc_preset[0])
-        return 0;
-
-    int preset = CB_CLAMP(cfg->wildchild_preset, 0, 2);
     CBWildchildConfig wc;
     cb_wildchild_config_default(&wc, preset);
     CBWildchildProcessReport r;
@@ -1232,6 +1225,64 @@ int cb_app_wildchild_track(CBApp *app, CBTrack *t)
                       track_name(t, name, sizeof(name)), cb_wildchild_preset_name(preset),
                       r.lufs_integrated, r.true_peak_db);
     return 0;
+}
+#endif
+
+int cb_app_wildchild_track(CBApp *app, CBTrack *t)
+{
+#ifndef CYANBOX_WILDCHILD
+    (void) app;
+    (void) t;
+    return 0;  /* the feature is off: never processed */
+#else
+    if (!t || t->missing)
+        return CB_ERROR(ENOENT);
+    CBConfig *cfg = &app->lib.cfg;
+    if (!cfg->wildchild_enabled || t->wc_preset[0])
+        return 0;
+    return wildchild_run(app, t, CB_CLAMP(cfg->wildchild_preset, 0, 2));
+#endif
+}
+
+int cb_app_wildchild_tracks(CBApp *app, const uint64_t *ids, int n)
+{
+#ifndef CYANBOX_WILDCHILD
+    (void) app;
+    (void) ids;
+    (void) n;
+    return 0;  /* the feature is off: never processed */
+#else
+    if (n < 0 || (n && !ids))
+        return CB_ERROR(EINVAL);
+    int preset = CB_CLAMP(app->lib.cfg.wildchild_preset, 0, 2);
+    int ok = 0, missing = 0, failed = 0, last = 0;
+    for (int i = 0; i < n; i++) {
+        CBTrack *t = cb_library_find_id(&app->lib, ids[i]);
+        if (!t)
+            continue;
+        if (t->missing) {
+            missing++;
+            continue;
+        }
+        int ret = wildchild_run(app, t, preset);
+        if (ret < 0) {
+            failed++;
+            last = ret;
+        } else
+            ok++;
+    }
+    if (failed || missing) {
+        char extra[96];
+        int e = 0;
+        if (missing)
+            e += snprintf(extra + e, sizeof(extra) - e, ", %d missing", missing);
+        if (failed)
+            e += snprintf(extra + e, sizeof(extra) - e, ", %d failed (%s)", failed,
+                          strerror(-last));
+        cb_app_set_status(app, "Wildchild: %d to %s%s", ok,
+                          cb_wildchild_preset_name(preset), extra);
+    }
+    return failed ? last : 0;
 #endif
 }
 

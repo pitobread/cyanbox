@@ -1,8 +1,8 @@
 /* Copyright © 2026, Lynne. BSD-2-Clause, see LICENSE.md. */
 
-/* Wildchild at the import (M3, the M4's encoder): cb_app_wildchild_track
- * and its skip paths, over the application without a window, on the null
- * audio backend:
+/* Wildchild at the import (M3) and on demand (M4): cb_app_wildchild_track
+ * and its skip paths, and cb_app_wildchild_tracks (the track's context
+ * menu), over the application without a window, on the null audio backend:
  *  - off (the default): a skip (0), the file byte for byte, no marker;
  *  - on: the file re-encoded in place (the bytes change) and the row
  *    marked with the preset's name; the second run a skip, the file
@@ -11,7 +11,12 @@
  *  - a file the encoder will not take (a 32 kHz FLAC): a failure
  *    (-ENOTSUP), the file byte for byte, no marker, the import goes on;
  *  - the settings (wildchild.enabled, wildchild.preset) survive a save
- *    and a reopen through the setting table.
+ *    and a reopen through the setting table;
+ *  - on demand (M4): the batch with the config's preset, whatever the
+ *    import's switch says - a track never processed is taken, a marked
+ *    one runs again and takes the preset's name (a 48 kHz one among them),
+ *    a file the encoder will not take is refused (byte for byte, no
+ *    marker) and the batch goes on; a batch that all takes returns 0.
  *
  * Usage: test_wildchild_import WAV FLAC48 FLAC32 SCRATCH_DIR */
 
@@ -185,6 +190,27 @@ int main(int argc, char **argv)
     CHECK(bad && bad->wc_preset[0] == 0, "bad: a marker");
     CBTrack *again = cb_library_add_file(&app.lib, t_off, &err);
     CHECK(again, "the import went on: %s", err ? strerror(err) : "?");
+
+    /* On demand (M4, the track's context menu): the batch with the
+     * config's preset, whatever the import's switch says - `off` was
+     * never processed, `on48` is marked (balanced) and runs again, `bad`
+     * the encoder will not take. */
+    app.lib.cfg.wildchild_enabled = false;
+    app.lib.cfg.wildchild_preset = CB_WILD_PRESET_BIG_BOOST;
+    uint64_t ids[3] = { off->id, on48->id, bad->id };
+    uint64_t h_off = hash_file(t_off);
+    uint64_t h_bad = hash_file(t_bad);
+    CHECK(cb_app_wildchild_tracks(&app, ids, 3) == -ENOTSUP, "batch: the return");
+    CHECK(hash_file(t_off) != h_off, "batch: the unprocessed file stayed");
+    CHECK(off && !strcmp(off->wc_preset, "big-boost"), "batch: the unprocessed marker (%s)",
+          off ? off->wc_preset : "?");
+    CHECK(on48 && !strcmp(on48->wc_preset, "big-boost"), "batch: the re-marked (%s)",
+          on48 ? on48->wc_preset : "?");
+    CHECK(hash_file(t_bad) == h_bad, "batch: the refused file moved");
+    CHECK(bad && bad->wc_preset[0] == 0, "batch: a marker on the refused");
+    /* A batch that all takes: 0 (the marked tracks run again). */
+    uint64_t two[2] = { on->id, on48->id };
+    CHECK(cb_app_wildchild_tracks(&app, two, 2) == 0, "batch: the clean run");
 
     cb_app_destroy(&app);
 
