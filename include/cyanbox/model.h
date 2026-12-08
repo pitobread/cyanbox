@@ -315,6 +315,11 @@ typedef struct CBTrack {
     int64_t mtime;                  /* of the audio file when it was probed */
     bool    has_artwork;
 
+    /* Wildchild (cyanbox/wildchild.h): the preset that last processed this
+     * file ("balanced", "festival", "big-boost"), "" when it never ran on it
+     * (cb_app_wildchild_track sets it and the library refresh keeps it). */
+    char    wc_preset[16];
+
     /* Library bookkeeping */
     int64_t added;                  /* epoch seconds */
     int64_t analysed;               /* epoch seconds of the last analysis, 0 never */

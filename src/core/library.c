@@ -277,6 +277,7 @@ static void bind_file(CBDb *db, sqlite3_stmt *st, int p, const CBTrack *t, const
         cb_db_bind_text(db, st, p++, *meta_str(&t->file_meta, i));
     for (int i = 0; i < NB_TAG_INT; i++)
         cb_db_bind_int(db, st, p++, *meta_int(&t->file_meta, i));
+    cb_db_bind_text(db, st, p++, t->wc_preset);
 }
 
 /* The model's colour probabilities as the ml_colors column holds them:
@@ -504,6 +505,7 @@ static int track_from_row(sqlite3_stmt *st, CBTrack **out)
         *meta_str(&t->file_meta, i) = cb_db_column_text(st, c++, &err);
     for (int i = 0; i < NB_TAG_INT; i++)
         *meta_int(&t->file_meta, i) = sqlite3_column_int(st, c++);
+    column_copy(st, c++, t->wc_preset, sizeof(t->wc_preset));
 
     if (!err)
         err = cb_meta_copy(&t->meta, &t->file_meta);
@@ -1528,6 +1530,9 @@ int cb_library_refresh_track(CBLibrary *lib, CBTrack *t)
      * or one imported while import.comment was on) stays. */
     if (!p.comment && (ret = cb_meta_set(&p.t->file_meta.comment, t->file_meta.comment)) < 0)
         goto end;
+    /* The wildchild marker is the row's, not the file's: the re-probe does
+     * not know it, so it is carried over. */
+    snprintf(p.t->wc_preset, sizeof(p.t->wc_preset), "%s", t->wc_preset);
 
     ret = cb_db_begin(lib->db);
     if (ret < 0)

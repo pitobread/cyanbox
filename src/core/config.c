@@ -7,6 +7,8 @@
  *   analysis.bpm_min  analysis.bpm_max  analysis.snap_bpm  analysis.auto_cues
  *   analysis.allow_sections  analysis.what
  *   import.comment                 take the file's comment tag on import
+ *   wildchild.enabled              process a track's file when it is imported
+ *   wildchild.preset               which: balanced, festival or big-boost
  *                                  (default false: the comment field is the
  *                                  user's and starts empty)
  *   export.key_notation  export.pdb  export.onelibrary
@@ -64,6 +66,8 @@ void cb_config_defaults(CBConfig *c)
         .beatthis_batch    = 1,
         .allow_sections    = true,
         .analyse_what      = CB_ANALYSE_ALL,
+        .wildchild_enabled = false,
+        .wildchild_preset  = 0,
         .key_notation      = "classic",
         .export_pdb        = true,
         .export_onelibrary = true,
@@ -285,6 +289,7 @@ typedef enum Kind {
     K_BACKGROUND,
     K_FORMAT,
     K_GRID_LOCK,
+    K_WC_PRESET,
 } Kind;
 
 /* export.background_color's values, by id: cyanbox/colors.h's order (the
@@ -308,6 +313,8 @@ static const struct {
     { "analysis.allow_sections", K_BOOL },
     { "analysis.what",           K_WHAT },
     { "import.comment",          K_BOOL },
+    { "wildchild.enabled",       K_BOOL },
+    { "wildchild.preset",        K_WC_PRESET },
     { "export.key_notation",     K_NOTATION },
     { "export.pdb",              K_BOOL },
     { "export.onelibrary",       K_BOOL },
@@ -342,6 +349,7 @@ static bool *bool_field(CBConfig *c, const char *key)
            !strcmp(key, "analysis.auto_cues")      ? &c->auto_cues :
            !strcmp(key, "analysis.allow_sections") ? &c->allow_sections :
            !strcmp(key, "import.comment")          ? &c->import_comment :
+           !strcmp(key, "wildchild.enabled")       ? &c->wildchild_enabled :
            !strcmp(key, "export.pdb")              ? &c->export_pdb : &c->export_onelibrary;
 }
 
@@ -353,6 +361,10 @@ static const char *const format_names[] = { "flac", "wav", "mp3" };
 
 /* analysis.grid_lock's values, by CBConfig.grid_lock. */
 static const char *const grid_lock_names[] = { "off", "always", "auto" };
+
+/* wildchild.preset's values, by CBConfig.wildchild_preset (the preset's
+ * name, cb_wildchild_preset_name). */
+static const char *const wc_preset_names[] = { "balanced", "festival", "big-boost" };
 
 const char *cb_config_takes(const char *key)
 {
@@ -372,6 +384,7 @@ const char *cb_config_takes(const char *key)
         return "default, pink, red, orange, yellow, green, aqua, blue or purple";
     case K_FORMAT:   return "flac, wav or mp3";
     case K_GRID_LOCK: return "off, always or auto";
+    case K_WC_PRESET: return "balanced, festival or big-boost";
     default:         return NULL;
     }
 }
@@ -434,6 +447,16 @@ int cb_config_set(CBConfig *c, const char *key, const char *value)
         if (!reset)
             return CB_ERROR(EINVAL);
         c->export_format = def.export_format;
+        return 0;
+    case K_WC_PRESET:
+        for (int i = 0; !reset && i < (int)CB_ARRAY_ELEMS(wc_preset_names); i++)
+            if (!strcmp(value, wc_preset_names[i])) {
+                c->wildchild_preset = i;
+                return 0;
+            }
+        if (!reset)
+            return CB_ERROR(EINVAL);
+        c->wildchild_preset = def.wildchild_preset;
         return 0;
     case K_NOTATION:
         if (!reset && strcmp(value, "classic") && strcmp(value, "camelot") && strcmp(value, "open"))
@@ -646,6 +669,9 @@ int cb_library_config_save(CBLibrary *lib)
         { "analysis.what",           fmt_what(c->analyse_what, what, sizeof(what)) },
         { "analysis.beatthis_batch", cb_core_fmt_double(CB_CLAMP(c->beatthis_batch, 1, 4), bt_batch, sizeof(bt_batch)) },
         { "import.comment",          c->import_comment ? "true" : "false" },
+        { "wildchild.enabled",       c->wildchild_enabled ? "true" : "false" },
+        { "wildchild.preset",
+          wc_preset_names[CB_CLAMP(c->wildchild_preset, 0, (int)CB_ARRAY_ELEMS(wc_preset_names) - 1)] },
         { "export.key_notation",     c->key_notation },
         { "export.pdb",              c->export_pdb ? "true" : "false" },
         { "export.onelibrary",       c->export_onelibrary ? "true" : "false" },

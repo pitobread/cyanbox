@@ -3,7 +3,7 @@
 /* The library database: the SQLite connection, the schema, the cached
  * statements, transactions and error mapping.
  *
- * Schema version 2 (PRAGMA user_version = 2, application_id = 'CBOX').
+ * Schema version 3 (PRAGMA user_version = 3, application_id = 'CBOX').
  * Version 1 (the first release) has no track.bar_one; it is migrated at
  * open (a constant DEFAULT: stored in the schema, no table rewrite).
  * Tables are STRICT so a wrong type is an error instead of a silent
@@ -105,7 +105,7 @@ const char *const cb_track_file_cols[CB_TRACK_FILE_COLS] = {
     "sample_rate", "channels", "bit_rate", "bit_depth", "has_artwork",
     "file_title", "file_artist", "file_album", "file_album_artist", "file_genre",
     "file_label", "file_remixer", "file_composer", "file_original_artist", "file_comment",
-    "file_year", "file_track_number", "file_disc_number",
+    "file_year", "file_track_number", "file_disc_number", "wc_preset"
 };
 
 const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS] = {
@@ -121,7 +121,7 @@ const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS] = {
 
 /* --------------------------------------------------------------- schema */
 
-#define CB_DB_SCHEMA 2
+#define CB_DB_SCHEMA 3
 
 static const char schema[] =
     "CREATE TABLE track ("
@@ -151,6 +151,7 @@ static const char schema[] =
     "  file_year            INTEGER NOT NULL DEFAULT 0,"
     "  file_track_number    INTEGER NOT NULL DEFAULT 0,"
     "  file_disc_number     INTEGER NOT NULL DEFAULT 0,"
+    "  wc_preset            TEXT,"
     "  title                TEXT,"
     "  artist               TEXT,"
     "  album                TEXT,"
@@ -640,14 +641,33 @@ static int create(CBDb *db, int64_t version)
         snprintf(stamp, sizeof(stamp), "PRAGMA user_version = %d; PRAGMA application_id = %d",
                  CB_DB_SCHEMA, CB_DB_APPLICATION_ID);
         ret = cb_db_exec(db, schema);
-        if (ret >= 0)
+        if (ret >= 0) {
             ret = cb_db_exec(db, stamp);
-    } else if (ret >= 0 && now == 1) {
-        /* v1 to v2: the bar 1 anchor. A constant DEFAULT lives in the
-         * schema itself, so no table rewrite; existing rows read 0. */
-        ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN bar_one REAL NOT NULL DEFAULT 0");
-        if (ret >= 0)
-            ret = cb_db_exec(db, "PRAGMA user_version = 2");
+            if (ret >= 0)
+                ret = pragma_int(db, "PRAGMA user_version", &now);
+        }
+    }
+    /* Each older schema gains what the next one added, one step per pass,
+     * until the library is at this schema: v1 the bar 1 anchor (a constant
+     * DEFAULT lives in the schema itself, so no table rewrite; existing
+     * rows read 0), v2 the wildchild marker (NULL). */
+    char step[48];
+    while (ret >= 0 && now < CB_DB_SCHEMA) {
+        if (now == 1)
+            ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN bar_one REAL NOT NULL DEFAULT 0");
+        else if (now == 2)
+            ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN wc_preset TEXT");
+        else {
+            cb_err("%s: at schema %lld, this build migrates up from 1 and 2",
+                   db->path, (long long)now);
+            ret = CB_ERROR(EPROTO);
+        }
+        if (ret >= 0) {
+            snprintf(step, sizeof(step), "PRAGMA user_version = %lld", (long long)now + 1);
+            ret = cb_db_exec(db, step);
+            if (ret >= 0)
+                ret = pragma_int(db, "PRAGMA user_version", &now);
+        }
     }
     if (ret < 0) {
         cb_db_rollback(db);

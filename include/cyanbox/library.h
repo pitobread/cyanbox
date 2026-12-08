@@ -54,6 +54,12 @@ typedef struct CBConfig {
                                    (or its file re-read); default false: the comment
                                    is the user's, and starts empty */
 
+    /* wildchild.* (cyanbox/wildchild.h) */
+    bool   wildchild_enabled;   /* process a track's file when it is imported;
+                                   default false */
+    int    wildchild_preset;    /* the preset by its name: 0 balanced (default),
+                                   1 festival, 2 big boost */
+
     /* export.* */
     char   key_notation[8];     /* classic (default), camelot, open */
     bool   export_pdb, export_onelibrary;   /* both default true */
