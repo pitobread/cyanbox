@@ -223,7 +223,9 @@ typedef struct CBEncodeOptions {
     enum CBEncodeFormat format;
     int      channels;          /* 0 the source's (more than two: stereo), else 1 or 2 */
     int64_t  frames;            /* > 0: exactly this many (silence to it, nothing past) */
-    bool     tags;              /* FLAC, MP3: the source's tags and cover */
+    bool     tags;              /* FLAC, MP3: the tags and cover ride along */
+    const char *tags_from;      /* ... from this file instead of the source
+                                   (the source when NULL) */
     /* The bytes: as AVIO's write_packet and seek (SEEK_SET only; NULL:
      * the muxer cannot go back to its header). */
     int      (*write)(void *opaque, const uint8_t *buf, int size);

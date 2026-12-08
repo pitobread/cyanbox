@@ -145,6 +145,22 @@ int cb_wildchild_process(CBAudio *audio, const CBWildchildConfig *cfg,
                          const CBWildchildLoudness *stats,
                          CBWildchildProcessReport *out_report);
 
+/* M2b, the file: the chain over a file, the result written to out_path
+ * and the report of what it did. The shape is the input's (rate,
+ * channels, frames); the format is out_path's extension, the encoder's
+ * (cyanbox/audio.h): .wav (16-bit, any rate), .mp3 (320 kbit/s, the
+ * 44.1 kHz timeline) and .flac (the 44.1 kHz timeline; -ENOTSUP for an
+ * input at another rate). The source's tags and cover ride along on MP3
+ * and FLAC. Atomic: the audio is decoded and processed in memory before
+ * anything is written, the output goes to a temp file next to out_path
+ * and is renamed into place when it is whole, so a failure (a decode's,
+ * the chain's, the encoder's) leaves out_path exactly as it was. out_path
+ * may be the input itself (the in-place re-encode: the audio is in
+ * memory before the rename). -EINVAL for an unknown extension. */
+int cb_wildchild_process_file(const char *path, const char *out_path,
+                              const CBWildchildConfig *cfg,
+                              CBWildchildProcessReport *out_report);
+
 #ifdef __cplusplus
 }
 #endif

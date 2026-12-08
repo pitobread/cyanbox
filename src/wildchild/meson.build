@@ -5,7 +5,7 @@
 # processing stages (de-clip, saturation, the limiter) and the re-encode
 # follow. Tests: suite 'wildchild'.
 cb_wildchild_lib = static_library('cb_wildchild',
-    files('loudness.cpp', 'dsp.cpp'),
+    files('loudness.cpp', 'dsp.cpp', 'encode.cpp'),
     include_directories: cb_inc,
     dependencies: [ cb_audio_dep, ebur128_dep, m_dep ],
 )
@@ -26,3 +26,11 @@ test_wildchild_dsp = executable('test_wildchild_dsp',
     dependencies: [ cb_wildchild_dep, m_dep ],
 )
 test('wildchild_dsp', test_wildchild_dsp, suite: 'wildchild', timeout: 300)
+
+test_wildchild_encode = executable('test_wildchild_encode',
+    files('../../tests/wildchild/test_encode.cpp'),
+    include_directories: cb_inc,
+    dependencies: [ cb_wildchild_dep, m_dep ],
+)
+test('wildchild_encode', test_wildchild_encode, suite: 'wildchild',
+     env: [ 'CB_TEST_DIR=' + meson.current_build_dir() ], timeout: 300)

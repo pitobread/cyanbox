@@ -279,7 +279,7 @@ static int open_output(Enc *e)
      * before the audio). */
     const AVStream *pic_in = NULL;
     AVStream *pic_out = NULL;
-    if (o->tags && o->format != CB_ENCODE_WAV && cb_audio_open(e->path, &e->in, true) >= 0) {
+    if (o->tags && o->format != CB_ENCODE_WAV && cb_audio_open(o->tags_from ? o->tags_from : e->path, &e->in, true) >= 0) {
         if ((ret = copy_tags(&e->oc->metadata, e->in)) < 0)
             return ret;
         for (unsigned i = 0; i < e->in->nb_streams && !pic_in; i++) {

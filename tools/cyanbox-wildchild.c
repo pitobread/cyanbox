@@ -5,14 +5,16 @@
  * each file, decoded as the players hear it, through the EBU R128 meter
  * - the integrated loudness, the short-term's 95th percentile, the
  * effective blend, the 4x true peak, and the flat-topped clip evidence
- * - then, with -o, the in-place chain (de-clip, the tanh warmth, the
- * makeup, the 4x true-peak limiter) and the processed audio written as
- * a 16-bit WAV, to be heard on the decks. The preset selects the
- * config both read.
+ * - then, with -o, the chain (de-clip, the tanh warmth, the makeup, the
+ * 4x true-peak limiter) and the processed audio re-encoded to the out's
+ * format (.wav 16-bit, .mp3 320 kbit/s, .flac; the source's format when
+ * it has no extension of its own), atomically, to be heard on the decks.
+ * The preset selects the config both read.
  *
  *   cyanbox-wildchild [options] FILE...
  *     -p, --preset NAME   balanced (default) | festival | big-boost
- *     -o, --out FILE      run the chain and write the result (one file)
+ *     -o, --out FILE      run the chain and write the result (one file;
+ *                         .wav, .mp3, .flac, the source's when none)
  *     -h, --help
  *
  * A file that cannot be decoded is reported and the rest goes on; the
@@ -26,13 +28,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static void usage(FILE *to)
 {
     fprintf(to,
             "usage: cyanbox-wildchild [options] FILE...\n"
             "  -p, --preset NAME   balanced (default) | festival | big-boost\n"
-            "  -o, --out FILE      run the chain and write the result (one file)\n"
+            "  -o, --out FILE      run the chain and write the result (one file;\n"
+            "                      .wav, .mp3, .flac, the source's when none)\n"
             "  -h, --help\n");
 }
 
@@ -45,53 +49,25 @@ static void db_words(double db, char *out, size_t n)
         snprintf(out, n, "%+.2f", db);
 }
 
-/* A 16-bit PCM WAV, the processed audio's shape (the chain keeps the
- * input's rate and channels). 0 on a written file. */
-static int write_wav16(const char *path, int rate, int channels, const float *pcm,
-                       int64_t frames)
+/* The output's format by its extension: .wav, .mp3 and .flac as they
+ * are, the source's (WAV when the source's is none of them) when it has
+ * none. A fresh name for the caller to free, NULL when it cannot be
+ * built. */
+static char *out_name_for(const char *in, const char *out)
 {
-    FILE *f = fopen(path, "wb");
-    if (!f)
-        return -1;
-    uint32_t data_size = (uint32_t)(frames * channels * 2);
-    uint8_t hdr[44] = {
-        'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ',
-        16, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'd', 'a',
-        't', 'a', 0, 0, 0, 0,
-    };
-    uint32_t riff = 36 + data_size, byte_rate = (uint32_t)rate * channels * 2;
-    hdr[4] = (uint8_t)riff;
-    hdr[5] = (uint8_t)(riff >> 8);
-    hdr[6] = (uint8_t)(riff >> 16);
-    hdr[7] = (uint8_t)(riff >> 24);
-    hdr[22] = (uint8_t)channels;
-    hdr[24] = (uint8_t)rate;
-    hdr[25] = (uint8_t)(rate >> 8);
-    hdr[26] = (uint8_t)(rate >> 16);
-    hdr[27] = (uint8_t)(rate >> 24);
-    hdr[28] = (uint8_t)byte_rate;
-    hdr[29] = (uint8_t)(byte_rate >> 8);
-    hdr[30] = (uint8_t)(byte_rate >> 16);
-    hdr[31] = (uint8_t)(byte_rate >> 24);
-    hdr[32] = (uint8_t)(channels * 2);
-    hdr[34] = 16;
-    hdr[40] = (uint8_t)data_size;
-    hdr[41] = (uint8_t)(data_size >> 8);
-    hdr[42] = (uint8_t)(data_size >> 16);
-    hdr[43] = (uint8_t)(data_size >> 24);
-    if (fwrite(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
-        fclose(f);
-        return -1;
+    const char *dot = strrchr(out, '.');
+    if (dot && (!strcasecmp(dot + 1, "wav") || !strcasecmp(dot + 1, "mp3") ||
+                !strcasecmp(dot + 1, "flac")))
+        return cb_asprintf("%s", out);
+    const char *ext = "wav";
+    dot = strrchr(in, '.');
+    if (dot) {
+        if (!strcasecmp(dot + 1, "mp3"))
+            ext = "mp3";
+        else if (!strcasecmp(dot + 1, "flac"))
+            ext = "flac";
     }
-    for (int64_t i = 0; i < frames * channels; i++) {
-        float v = CB_CLAMP(pcm[i], -1.0f, 1.0f);
-        int16_t s = (int16_t)lrintf(v * 32768.0f);
-        if (fputc(s & 255, f) == EOF || fputc((s >> 8) & 255, f) == EOF) {
-            fclose(f);
-            return -1;
-        }
-    }
-    return fclose(f) == 0 ? 0 : -1;
+    return cb_asprintf("%s.%s", out, ext);
 }
 
 /* The chain's report: what it did, and what the result measured. */
@@ -184,44 +160,35 @@ int main(int argc, char **argv)
 
     for (; i < argc; i++) {
         if (out_path) {
-            CBAudio audio;
-            memset(&audio, 0, sizeof(audio));
-            int ret = cb_decode(argv[i], 0, 0, &audio);
-            if (ret < 0) {
-                fprintf(stderr, "cyanbox-wildchild: %s: %s\n", argv[i],
-                        strerror(-ret));
+            /* M2b: the file chain, atomic (the format is the out's
+             * extension, the source's when it has none). */
+            char *out = out_name_for(argv[i], out_path);
+            if (!out) {
+                fprintf(stderr, "cyanbox-wildchild: %s: cannot build the out\n",
+                        out_path);
                 failed = 1;
                 continue;
             }
             CBWildchildLoudness in;
-            ret = cb_wildchild_loudness(&audio, &cfg, &in);
+            int ret = cb_wildchild_analyse_file(argv[i], &cfg, &in);
             if (ret < 0) {
-                cb_audio_free(&audio);
                 fprintf(stderr, "cyanbox-wildchild: %s: %s\n", argv[i],
                         strerror(-ret));
-                failed = 1;
-                continue;
-            }
-            CBWildchildProcessReport r;
-            ret = cb_wildchild_process(&audio, &cfg, &in, &r);
-            if (ret < 0) {
-                cb_audio_free(&audio);
-                fprintf(stderr, "cyanbox-wildchild: %s: %s\n", argv[i],
-                        strerror(-ret));
-                failed = 1;
-                continue;
-            }
-            ret = write_wav16(out_path, audio.rate, audio.channels, audio.samples,
-                              audio.nb_frames);
-            cb_audio_free(&audio);
-            if (ret < 0) {
-                fprintf(stderr, "cyanbox-wildchild: %s: %s\n", out_path,
-                        strerror(-ret));
+                free(out);
                 failed = 1;
                 continue;
             }
             report(argv[i], &in);
-            report_process(out_path, &r);
+            CBWildchildProcessReport r;
+            ret = cb_wildchild_process_file(argv[i], out, &cfg, &r);
+            if (ret < 0) {
+                fprintf(stderr, "cyanbox-wildchild: %s: %s\n", out, strerror(-ret));
+                free(out);
+                failed = 1;
+                continue;
+            }
+            report_process(out, &r);
+            free(out);
             continue;
         }
         CBWildchildLoudness m;
