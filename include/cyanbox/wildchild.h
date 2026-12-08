@@ -98,4 +98,55 @@ int cb_wildchild_loudness(const CBAudio *audio, const CBWildchildConfig *cfg,
 int cb_wildchild_analyse_file(const char *path, const CBWildchildConfig *cfg,
                               CBWildchildLoudness *out);
 
+/* M2a, the processing: what the chain did to one decoded buffer.
+ * The de-clip's evidence (the runs it rebuilt and the peaks it let
+ * through), the stages' gains (the saturation's compensation, the makeup
+ * the effective loudness asked for, the limiter's deepest reduction), its
+ * ceiling, and the latency the lookahead holds, then the same loudness
+ * measurement as the input, re-run on the output (the loudness that was
+ * aimed for, the ceiling that was kept, the flat-topped evidence that
+ * was gone). */
+typedef struct CBWildchildProcessReport {
+    int64_t nb_frames;    /* unchanged by the chain, the input's */
+    int     rate, channels;
+    int64_t declip_runs;      /* the clipped runs rebuilt, 0 when the
+                                input had none at/over the threshold */
+    int64_t declip_samples;   /* the samples the de-clip touched */
+    double  declip_peak_db;   /* the highest peak it let through (dBFS),
+                                -inf when it rebuilt nothing */
+    double  saturation_gain_db;  /* the tanh stage's unity compensation */
+    double  makeup_gain_db;      /* what the effective loudness asked for,
+                                    capped by max_boost_db (dB) */
+    double  lufs_target;         /* the preset's integrated target */
+    double  limiter_ceiling_dbtp;
+    double  min_gain_db;         /* the limiter's deepest reduction (<= 0) */
+    int64_t limiter_hits;        /* frames it reduced (any channel) */
+    int64_t latency_samples;     /* the lookahead's delay, 0 when the
+                                    limiter is off */
+    /* The output, re-measured with cb_wildchild_loudness. */
+    double  lufs_integrated, lufs_effective, true_peak_db, sample_peak_db;
+    int64_t n_clipped_runs;
+} CBWildchildProcessReport;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The M2a chain, in place over audio->samples (the input is overwritten):
+ * the de-clip (when stats->n_clipped_runs is at all), the tanh warmth,
+ * the makeup gain (the effective loudness to the target, capped), and the
+ * 4x true-peak limiter with cfg's lookahead, then a re-measurement of the
+ * result into out_report. audio and stats must agree on shape (the stats
+ * of this buffer, as cb_wildchild_loudness gave them); stats may be NULL
+ * (nothing clipped, nothing to measure against: the warmth and the
+ * ceiling only). -EINVAL for an audio the loudness would reject, -ENOMEM
+ * when the limiter's delay cannot be built. */
+int cb_wildchild_process(CBAudio *audio, const CBWildchildConfig *cfg,
+                         const CBWildchildLoudness *stats,
+                         CBWildchildProcessReport *out_report);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif /* CYANBOX_WILDCHILD_H */
