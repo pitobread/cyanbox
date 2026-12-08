@@ -3,12 +3,13 @@
 /* Wildchild M2b, the file chain: the file decoded as the players hear
  * it (native rate and channels), the M2a chain run on the result in
  * memory, and the processed audio written to out_path with the encoder
- * (cyanbox/audio.h): a 16-bit WAV at any rate, or the encoder's 44.1 kHz
- * timeline in FLAC or MP3 (the source's tags and cover ride along on
- * those two). Atomic: the audio is in memory before anything is
- * written, the output goes to a temp file next to out_path and is
- * renamed into place when it is whole, so any failure leaves out_path
- * exactly as it was; out_path may be the input itself. */
+ * (cyanbox/audio.h): a 16-bit WAV at the source's rate, or 16-bit FLAC
+ * or MP3 at it (44.1 or 48 kHz for every format, up to 96 kHz for FLAC
+ * and WAV; the source's tags and cover ride along on those two). Atomic:
+ * the audio is in memory before anything is written, the output goes to
+ * a temp file next to out_path and is renamed into place when it is
+ * whole, so any failure leaves out_path exactly as it was; out_path may
+ * be the input itself. */
 
 #include "wildchild_internal.hpp"
 
@@ -135,7 +136,7 @@ int wav_to_tmp(const char *out_path, CBAudio *audio, char **out_tmp)
  * tags and cover from the original file, the result renamed into
  * out_path; the encoder's temp file is gone on every path. */
 int encode_out(const char *tmp, const char *path, const char *out_path,
-               int fmt)
+               int fmt, int rate)
 {
     int err = 0;
     char *tmp_out = nullptr;
@@ -152,10 +153,11 @@ int encode_out(const char *tmp, const char *path, const char *out_path,
     CBEncodeOptions o;
     memset(&o, 0, sizeof o);
     o.format = fmt == FMT_MP3 ? CB_ENCODE_MP3 : CB_ENCODE_FLAC;
+    /* The temp WAV's rate: the encoder keeps it, the source is not
+     * resampled. */
+    o.rate = rate;
     /* o->frames is left 0: the temp WAV is exactly the track, so the whole
-     * source is the track (o->frames pads a shorter source with silence;
-     * it would also give an MP3 a final frame shorter than 1152, which
-     * libmp3lame rejects). */
+     * source is the track (o->frames pads a shorter source with silence). */
     o.tags = true;
     o.tags_from = path;
     o.write = file_write;
@@ -201,8 +203,10 @@ extern "C" int cb_wildchild_process_file(const char *path, const char *out_path,
     if (ret < 0)
         return ret;
 
-    /* The encoder's timeline is 44.1 kHz (WAV keeps its own rate). */
-    if (fmt != FMT_WAV && audio.rate != CB_ENCODE_RATE) {
+    /* The encoder keeps the source's rate: 44.1 or 48 kHz for every
+     * format, up to 96 kHz for FLAC and WAV (an MP3 has no higher). */
+    if (audio.rate != CB_ENCODE_RATE && audio.rate != 48000 &&
+        (fmt == FMT_MP3 || (audio.rate != 88200 && audio.rate != 96000))) {
         cb_audio_free(&audio);
         return CB_ERROR(ENOTSUP);
     }
@@ -228,7 +232,7 @@ extern "C" int cb_wildchild_process_file(const char *path, const char *out_path,
                 unlink(tmp);
         } else {
             /* The encoder's source is done with on every path. */
-            err = encode_out(tmp, path, out_path, fmt);
+            err = encode_out(tmp, path, out_path, fmt, audio.rate);
             unlink(tmp);
         }
         free(tmp);

@@ -5,11 +5,12 @@
  * (WAV at its own rate, FLAC and MP3 at the 44.1 kHz timeline), and the
  * result decoded again - the shape kept (the MP3's length to a frame's
  * 1152), the quiet tone brought to the target, the ceiling kept, no
- * clip evidence left. Then the file's contract: the 44.1 kHz timeline
- * refused for another rate (-ENOTSUP, nothing written), the unknown
- * extension (-EINVAL, nothing written), the missing file (the decode's
- * error, nothing written), and the in-place re-encode (the input may be
- * the output: the audio is in memory before the rename). */
+ * clip evidence left. Then the file's contract (M4): the source's rate
+ * kept (a 48 kHz tone out at 48 kHz, the FLAC and the MP3), a rate the
+ * encoder will not take (32 kHz) refused (-ENOTSUP, nothing written),
+ * the unknown extension (-EINVAL, nothing written), the missing file
+ * (the decode's error, nothing written), and the in-place re-encode (the
+ * input may be the output: the audio is in memory before the rename). */
 
 extern "C" {
 #include "cyanbox/wildchild.h"
@@ -109,12 +110,13 @@ static int write_wav(const char *path, int rate, int channels, const float *pcm,
 
 /* The round trip: the tone in, the chain on the file, the result
  * decoded again. `in_frames` the tone's, `tol_frames` what the format's
- * timeline may add (0: the length is exact, 1152: the MP3's frame).
+ * timeline may add (0: the length is exact, 1152: the MP3's frame),
+ * `want_rate` the rate the encoder keeps (the source's own).
  * The quiet tone's loudness is the input's plus its makeup (the
  * effective to the target, capped), the ceiling kept; the MP3 is
  * lossy, its loudness to a LU, its true peak to a dB. */
 static void round_trip(const char *in_path, const char *out_path, int64_t in_frames,
-                       int tol_frames)
+                       int tol_frames, int want_rate)
 {
     CBWildchildConfig cfg;
     cb_wildchild_config_default(&cfg, CB_WILD_PRESET_BALANCED);
@@ -146,7 +148,7 @@ static void round_trip(const char *in_path, const char *out_path, int64_t in_fra
     CHECK(ret == 0, "decode %s: %d", out_path, ret);
     if (ret < 0)
         return;
-    CHECK(out.rate == 44100, "rate %d", out.rate);
+    CHECK(out.rate == want_rate, "rate %d (want %d)", out.rate, want_rate);
     CHECK(out.channels == 2, "channels %d", out.channels);
     CHECK(out.nb_frames >= in_frames && out.nb_frames - in_frames <= tol_frames,
           "frames %" PRId64 " (in %" PRId64 ")", out.nb_frames, in_frames);
@@ -179,16 +181,18 @@ static void test_formats(void)
     free(tone);
 
     path_of(out, sizeof out, "enc_out.wav");
-    round_trip(in, out, frames, 0);
+    round_trip(in, out, frames, 0, rate);
     path_of(out, sizeof out, "enc_out.flac");
-    round_trip(in, out, frames, 0);
+    round_trip(in, out, frames, 0, rate);
     path_of(out, sizeof out, "enc_out.mp3");
-    round_trip(in, out, frames, 1152);
+    round_trip(in, out, frames, 1152, rate);
 }
 
-/* The file's contract: the 44.1 kHz timeline refused for another rate
- * (nothing written), the unknown extension (nothing written), the
- * missing file (nothing written). */
+/* The file's contract (M4): the source's rate kept (a 48 kHz tone to a
+ * 48 kHz FLAC and MP3, the round trip over each), a rate the encoder
+ * will not take (32 kHz) refused (-ENOTSUP, nothing written), the
+ * unknown extension (nothing written), the missing file (nothing
+ * written). */
 static void test_contract(void)
 {
     const int rate = 48000, seconds = 1, channels = 2;
@@ -198,16 +202,34 @@ static void test_contract(void)
     path_of(in, sizeof in, "enc_in48.wav");
     CHECK(write_wav(in, rate, channels, tone, frames) == 0, "write tone 48");
     free(tone);
+    /* A 32 kHz tone: the rate no format takes. */
+    int64_t frames32;
+    float *tone32 = make_tone(32000, seconds, channels, 0.5, &frames32);
+    char in32[512];
+    path_of(in32, sizeof in32, "enc_in32.wav");
+    CHECK(write_wav(in32, 32000, channels, tone32, frames32) == 0, "write tone 32");
+    free(tone32);
 
     CBWildchildConfig cfg;
     cb_wildchild_config_default(&cfg, CB_WILD_PRESET_BALANCED);
     CBWildchildProcessReport r;
 
+    /* 48 kHz, kept: the FLAC and the MP3. */
     path_of(out, sizeof out, "enc_in48.flac");
-    CHECK(cb_wildchild_process_file(in, out, &cfg, &r) == -ENOTSUP, "48k -> flac");
+    round_trip(in, out, frames, 0, rate);
+    path_of(out, sizeof out, "enc_in48.mp3");
+    round_trip(in, out, frames, 1152, rate);
+
+    /* 32 kHz: refused, nothing written. */
+    path_of(out, sizeof out, "enc_out32.flac");
+    CHECK(cb_wildchild_process_file(in32, out, &cfg, &r) == -ENOTSUP, "32k -> flac");
     CHECK(access(out, R_OK) != 0, "flac written anyway");
+    path_of(out, sizeof out, "enc_out32.mp3");
+    CHECK(cb_wildchild_process_file(in32, out, &cfg, &r) == -ENOTSUP, "32k -> mp3");
+    CHECK(access(out, R_OK) != 0, "mp3 written anyway");
 
     CHECK(cb_wildchild_process_file(in, "enc_in.oga", &cfg, &r) == -EINVAL, "bad ext");
+    path_of(out, sizeof out, "enc_missing_out.flac");
     CHECK(cb_wildchild_process_file("enc_missing.wav", out, &cfg, &r) < 0, "missing");
     CHECK(access(out, R_OK) != 0, "output written on a missing input");
     CHECK(cb_wildchild_process_file(NULL, out, &cfg, &r) == -EINVAL, "null in");
@@ -228,7 +250,7 @@ static void test_inplace(void)
     CHECK(write_wav(in, rate, channels, tone, frames) == 0, "write tone");
     free(tone);
 
-    round_trip(in, in, frames, 0);
+    round_trip(in, in, frames, 0, rate);
 }
 
 int main(void)

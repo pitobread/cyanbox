@@ -1,18 +1,19 @@
 /* Copyright © 2026, Lynne. BSD-2-Clause, see LICENSE.md. */
 
-/* Wildchild at the import (M3): cb_app_wildchild_track and its skip
- * paths, over the application without a window, on the null audio
- * backend:
+/* Wildchild at the import (M3, the M4's encoder): cb_app_wildchild_track
+ * and its skip paths, over the application without a window, on the null
+ * audio backend:
  *  - off (the default): a skip (0), the file byte for byte, no marker;
  *  - on: the file re-encoded in place (the bytes change) and the row
  *    marked with the preset's name; the second run a skip, the file
- *    byte for byte;
- *  - a file the encoder will not take (a 48 kHz FLAC): a failure
+ *    byte for byte - at 44.1 kHz in a WAV and at 48 kHz in a FLAC (the
+ *    source's rate kept, M4);
+ *  - a file the encoder will not take (a 32 kHz FLAC): a failure
  *    (-ENOTSUP), the file byte for byte, no marker, the import goes on;
  *  - the settings (wildchild.enabled, wildchild.preset) survive a save
  *    and a reopen through the setting table.
  *
- * Usage: test_wildchild_import WAV FLAC48 SCRATCH_DIR */
+ * Usage: test_wildchild_import WAV FLAC48 FLAC32 SCRATCH_DIR */
 
 #include "cyanbox/app.h"
 
@@ -76,22 +77,25 @@ static uint64_t hash_file(const char *path)
 
 int main(int argc, char **argv)
 {
-    if (argc < 4) {
-        fprintf(stderr, "usage: test_wildchild_import WAV FLAC48 SCRATCH_DIR\n");
+    if (argc < 5) {
+        fprintf(stderr, "usage: test_wildchild_import WAV FLAC48 FLAC32 SCRATCH_DIR\n");
         return 2;
     }
     const char *wav = argv[1];
     const char *flac48 = argv[2];
-    const char *dir = argv[3];
+    const char *flac32 = argv[3];
+    const char *dir = argv[4];
 
     remove_tree(dir);
     char *root = cb_path_join(dir, "lib");
     char *music = cb_path_join(dir, "music");
     char *t_off = cb_path_join(music, "off.wav");
     char *t_on = cb_path_join(music, "on.wav");
+    char *t_on48 = cb_path_join(music, "on48.flac");
     char *t_bad = cb_path_join(music, "bad.flac");
-    if (!root || !music || !t_off || !t_on || !t_bad || cb_mkdir_p(music) < 0 ||
-        copy_file(wav, t_off) < 0 || copy_file(wav, t_on) < 0 || copy_file(flac48, t_bad) < 0) {
+    if (!root || !music || !t_off || !t_on || !t_on48 || !t_bad || cb_mkdir_p(music) < 0 ||
+        copy_file(wav, t_off) < 0 || copy_file(wav, t_on) < 0 || copy_file(flac48, t_on48) < 0 ||
+        copy_file(flac32, t_bad) < 0) {
         fprintf(stderr, "cannot set up %s\n", dir);
         return 2;
     }
@@ -157,8 +161,22 @@ int main(int argc, char **argv)
     CHECK(cb_app_wildchild_track(&app, on) == 0, "on: the second run");
     CHECK(hash_file(t_on) == h, "on: the second run touched the file");
 
-    /* A file the encoder will not take: a failure, the file byte for
-     * byte, no marker; the import goes on (the next add still works). */
+    /* On, a 48 kHz source (M4: the encoder keeps the source's rate):
+     * re-encoded in place, the row marked; the second run a skip. */
+    CBTrack *on48 = cb_library_add_file(&app.lib, t_on48, &err);
+    CHECK(on48, "add on48: %s", err ? strerror(err) : "?");
+    h = hash_file(t_on48);
+    CHECK(cb_app_wildchild_track(&app, on48) == 0, "on48: the hook");
+    CHECK(hash_file(t_on48) != h, "on48: the file stayed");
+    CHECK(on48 && !strcmp(on48->wc_preset, "balanced"), "on48: the marker (%s)",
+          on48 ? on48->wc_preset : "?");
+    h = hash_file(t_on48);
+    CHECK(cb_app_wildchild_track(&app, on48) == 0, "on48: the second run");
+    CHECK(hash_file(t_on48) == h, "on48: the second run touched the file");
+
+    /* A file the encoder will not take (a 32 kHz FLAC): a failure, the
+     * file byte for byte, no marker; the import goes on (the next add
+     * still works). */
     CBTrack *bad = cb_library_add_file(&app.lib, t_bad, &err);
     CHECK(bad, "add bad: %s", err ? strerror(err) : "?");
     h = hash_file(t_bad);
@@ -172,6 +190,7 @@ int main(int argc, char **argv)
 
     free(t_off);
     free(t_on);
+    free(t_on48);
     free(t_bad);
     free(music);
     free(root);

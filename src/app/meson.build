@@ -66,13 +66,21 @@ if ffmpeg_prog.found()
     test('jobs_tag', test_jobs, args: [ '--tag', app_click_wav, app_long_wav ], suite: 'app',
          env: app_test_env, timeout: 600, is_parallel: false)
 
-    # The Wildchild import's ENOTSUP fixture: the same click at 48 kHz in
-    # FLAC (the encoder's timeline is 44.1 kHz for every format but WAV).
+    # The Wildchild import's fixtures (M4, the encoder's rates): the same
+    # click at 48 kHz in FLAC (a source's rate the encoder keeps) and at
+    # 32 kHz (a rate no format takes: the hook's ENOTSUP path).
     app_flac48 = custom_target('app_flac48',
         output: 'click128-48k.flac',
         build_by_default: true,
         command: [ ffmpeg_prog, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi',
                    '-i', 'aevalsrc=exprs=\'0.8*sin(2*PI*55*mod(t,0.46875))*exp(-mod(t,0.46875)*25)\':s=48000:d=4',
+                   '-ac', '2', '-c:a', 'flac', '@OUTPUT@' ],
+    )
+    app_flac32 = custom_target('app_flac32',
+        output: 'click128-32k.flac',
+        build_by_default: true,
+        command: [ ffmpeg_prog, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi',
+                   '-i', 'aevalsrc=exprs=\'0.8*sin(2*PI*55*mod(t,0.46875))*exp(-mod(t,0.46875)*25)\':s=32000:d=4',
                    '-ac', '2', '-c:a', 'flac', '@OUTPUT@' ],
     )
 
@@ -90,7 +98,7 @@ if ffmpeg_prog.found()
             files('../../tests/app/test_wildchild_import.c', 'headless.c'),
             include_directories: cb_inc, dependencies: [ cb_app_dep ])
         test('wildchild_import', test_wildchild_import,
-            args: [ app_click_wav, app_flac48,
+            args: [ app_click_wav, app_flac48, app_flac32,
                     meson.current_build_dir() / 'test-wildchild-import' ],
             suite: 'wildchild', env: app_test_env, timeout: 300, is_parallel: false)
     endif

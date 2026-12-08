@@ -8,14 +8,21 @@
  *    the same frames at the same places), its blocks the subset's 4608 at
  *    most, its MD5 the STREAMINFO's;
  *  - a 24-bit 48 kHz source comes out at 44.1 kHz in 16 bits, within the
- *    dither of the source decoded at that rate; a 5.1 one in stereo, a
- *    mono one in mono;
+ *    dither of the source decoded at that rate, and at 48 kHz in 24 bits
+ *    bit for bit (the lossless formats keep the source's rate and depth;
+ *    96 kHz too, their ceiling); the MP3's 48 kHz;
+ *  - a 5.1 one in stereo, a mono one in mono;
  *  - an MP3 is 320 kbit/s CBR with no Xing frame, of the frames it says,
  *    and lines up with the source sample for sample (LAME's delay was
  *    taken off what it was fed), as close as the bitrate gets;
  *  - with tags, a FLAC and an MP3 (ID3v2.3) have the source's title and
  *    cover;
- *  - `frames` makes a WAV's length exact (silence after the source ends);
+ *  - `frames` makes a WAV's length exact (silence after the source ends),
+ *    and an MP3's to a whole 1152-sample frame (the content stops at the
+ *    last whole frame, the silence fills to the next; a final frame
+ *    shorter than 1152 used to be libmp3lame's -EINVAL);
+ *  - the encoder's contract: 24-bit for FLAC and WAV only, the rates
+ *    44.1/48/88.2/96 kHz, an MP3's 44.1 and 48 (-EINVAL otherwise);
  *  - a cancel stops it. */
 
 #include "cyanbox/audio.h"
@@ -186,6 +193,57 @@ int main(void)
     cb_audio_free(&out);
     cb_flac_info_free(&e.flac);
 
+    /* The 24-bit 48 kHz source: 24 bits at 48 kHz (its own rate and
+     * depth), bit for bit, in the two lossless formats. */
+    CBAudio ref24;
+    CHECK(cb_decode(flac24, 0, 0, &ref24) >= 0, "decode flac24 native");
+    CHECK(ref24.rate == 48000, "flac24 at %d Hz", ref24.rate);
+    static const struct { enum CBEncodeFormat f; const char *name; } fmts24[] = {
+        { CB_ENCODE_FLAC, "o24n.flac" }, { CB_ENCODE_WAV, "o24n.wav" },
+    };
+    for (size_t i = 0; i < CB_ARRAY_ELEMS(fmts24); i++) {
+        CHECK(encode(flac24, (CBEncodeOptions) { .format = fmts24[i].f, .rate = 48000,
+                                                 .bit_depth = 24 },
+                     &m, &e) >= 0,
+              "encode 24 native %s", fmts24[i].name);
+        CHECK(e.rate == 48000 && e.frames == ref24.nb_frames, "%s: %" PRId64 " frames",
+              fmts24[i].name, e.frames);
+        CHECK(decode_bytes(dir, fmts24[i].name, &m, &out) >= 0, "decode %s", fmts24[i].name);
+        same_samples(&ref24, &out, fmts24[i].name);
+        cb_audio_free(&out);
+        cb_flac_info_free(&e.flac);
+    }
+    /* 96 kHz, the lossless formats' ceiling (a resample; the rate and the
+     * length's ratio). */
+    for (size_t i = 0; i < CB_ARRAY_ELEMS(fmts24); i++) {
+        CHECK(encode(flac24, (CBEncodeOptions) { .format = fmts24[i].f, .rate = 96000,
+                                                 .bit_depth = 24 },
+                     &m, &e) >= 0,
+              "encode 96k %s", fmts24[i].name);
+        CHECK(e.rate == 96000 && e.frames > 0 && llabs(e.frames - 2 * ref24.nb_frames) <= 2,
+              "96k %s: %" PRId64 " frames", fmts24[i].name, e.frames);
+        cb_flac_info_free(&e.flac);
+    }
+    /* The encoder's contract: 24-bit for FLAC and WAV only, the rates
+     * 44.1/48/88.2/96 kHz, an MP3's 44.1 and 48. */
+    CHECK(encode(flac24, (CBEncodeOptions) { .format = CB_ENCODE_MP3, .bit_depth = 24 }, &m, &e) ==
+              -EINVAL,
+          "mp3 24-bit");
+    CHECK(encode(flac, (CBEncodeOptions) { .format = CB_ENCODE_FLAC, .rate = 44056 }, &m, &e) ==
+              -EINVAL,
+          "flac at 44056 Hz");
+    CHECK(encode(flac, (CBEncodeOptions) { .format = CB_ENCODE_FLAC, .rate = 88200, .bit_depth = 24 },
+                &m, &e) >= 0,
+          "flac at 88.2 kHz");
+    cb_flac_info_free(&e.flac);
+    if (have_encoder("libmp3lame")) {
+        CHECK(encode(flac24, (CBEncodeOptions) { .format = CB_ENCODE_MP3, .rate = 48000 }, &m, &e) >= 0,
+              "encode mp3 48k");
+        CHECK(e.rate == 48000 && e.frames == e.mp3_frames * 1152, "mp3 48k: %" PRId64 " frames",
+              e.frames);
+    }
+    cb_audio_free(&ref24);
+
     /* 5.1 in stereo, mono in mono. */
     CHECK(encode(six, (CBEncodeOptions) { .format = CB_ENCODE_WAV }, &m, &e) >= 0 && e.channels == 2,
           "5.1: %d channels", e.channels);
@@ -259,6 +317,29 @@ int main(void)
         for (int64_t j = keep * 2; j < want[k] * 2; j++)
             silent &= out.samples[j] == 0.0f;
         CHECK(silent, "the padding is not silence");
+        cb_audio_free(&out);
+    }
+
+    /* MP3 and `frames`, not a multiple of 1152: the content stops at the
+     * last whole frame, the silence fills to the next, and it encodes (a
+     * final frame shorter than 1152 used to be libmp3lame's -EINVAL). */
+    if (have_encoder("libmp3lame")) {
+        int64_t want_mp3 = src.nb_frames + 1000;
+        CHECK(want_mp3 % 1152 != 0, "test: want a non-multiple of 1152");
+        CHECK(encode(flac, (CBEncodeOptions) { .format = CB_ENCODE_MP3, .frames = want_mp3 }, &m,
+                     &e) >= 0,
+              "encode mp3 frames");
+        CHECK(e.frames % 1152 == 0 && e.frames >= want_mp3 - 1152 && e.frames <= want_mp3 + 2304,
+              "mp3 frames %" PRId64 " (around %" PRId64 ")", e.frames, want_mp3);
+        CHECK(decode_bytes(dir, "mp3len.mp3", &m, &out) >= 0, "decode mp3len");
+        double pow = 0;
+        for (int64_t i = 0; i < out.nb_frames * 2; i++)
+            pow += (double)out.samples[i] * out.samples[i];
+        CHECK(pow > 1.0, "mp3 frames: the head is not there (%g)", pow);
+        double worst = 0;
+        for (int64_t i = (want_mp3 + 1152) * 2; i < out.nb_frames * 2; i++)
+            worst = CB_MAX(worst, fabs((double)out.samples[i]));
+        CHECK(worst < 0.01, "mp3 frames: the tail is not silence (%g)", worst);
         cb_audio_free(&out);
     }
 

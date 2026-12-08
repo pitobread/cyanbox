@@ -1,12 +1,16 @@
 /* Copyright © 2026, Lynne. BSD-2-Clause, see LICENSE.md. */
 
 /* A track encoded as it is decoded (cyanbox/audio.h, cb_encode): what a
- * stick gets (src/export). A pipeline (pipeline.c) makes the track's 16-bit
- * samples at 44.1 kHz in chunks of the encoder's frame size, and each chunk
- * goes to libavcodec as the AVFrame's own buffer, unreferenced when the
- * encoder is done with it: nothing copies the samples. libswresample
- * converts, mixes (more than two channels to stereo) and dithers; a 16-bit
- * file at 44.1 kHz comes through as its samples.
+ * stick gets (src/export). A pipeline (pipeline.c) makes the track's
+ * samples in chunks of the encoder's frame size at the encoder's rate (44.1
+ * kHz by default, the analysis's timeline; 48 kHz for every format, up to
+ * 96 kHz for FLAC and WAV) and bit depth (16-bit by default; 24-bit
+ * integer PCM for FLAC and WAV), and each chunk goes to libavcodec as the
+ * AVFrame's own buffer, unreferenced when the encoder is done with it:
+ * nothing copies the samples. libswresample converts, mixes (more than two
+ * channels to stereo) and dithers; a 16-bit file at 44.1 kHz comes through
+ * as its samples, a 24-bit one in its 24 bits (the 32-bit container holds
+ * it, and the encoders keep the top 24).
  *
  * - FLAC: compression level 8 (the highest that keeps to FLAC's subset,
  *   which every player decodes), the source's tags and cover when asked;
@@ -55,6 +59,7 @@ typedef struct Enc {
     AVPacket *pkt;
     AVFrame *frame;
     int channels;
+    int rate, depth;            /* the encoder's (from the options) */
     int frame_size;
     int64_t sent;               /* frames into the encoder */
     /* The byte sink */
@@ -188,7 +193,7 @@ static int frame_of(Enc *e, CBChunk *c, int n)
     f->linesize[0] = (int)(planar ? (size_t)n * bps : (size_t)n * bps * e->channels);
     f->nb_samples = n;
     f->format = fmt;
-    f->sample_rate = CB_ENCODE_RATE;
+    f->sample_rate = e->rate;
     return av_channel_layout_copy(&f->ch_layout, &e->enc->ch_layout);
 }
 
@@ -197,7 +202,7 @@ static int silence(Enc *e, int n)
 {
     AVFrame *f = e->frame;
     f->format = e->enc->sample_fmt;
-    f->sample_rate = CB_ENCODE_RATE;
+    f->sample_rate = e->rate;
     f->nb_samples = n;
     int ret = av_channel_layout_copy(&f->ch_layout, &e->enc->ch_layout);
     if (ret >= 0)
@@ -238,7 +243,10 @@ static int open_output(Enc *e)
     static const char *const muxers[] = {
         [CB_ENCODE_FLAC] = "flac", [CB_ENCODE_WAV] = "wav", [CB_ENCODE_MP3] = "mp3",
     };
-    const AVCodec *codec = avcodec_find_encoder(codecs[o->format]);
+    enum AVCodecID id = codecs[o->format];
+    if (o->format == CB_ENCODE_WAV && o->bit_depth == 24)
+        id = AV_CODEC_ID_PCM_S24LE;
+    const AVCodec *codec = avcodec_find_encoder(id);
     if (!codec)
         return CB_ERROR(ENOTSUP);
     int ret = avformat_alloc_output_context2(&e->oc, NULL, muxers[o->format], NULL);
@@ -252,11 +260,12 @@ static int open_output(Enc *e)
     e->frame = av_frame_alloc();
     if (!e->enc || !e->pkt || !e->frame)
         return CB_ERROR(ENOMEM);
-    e->enc->sample_rate = CB_ENCODE_RATE;
-    e->enc->time_base = (AVRational) { 1, CB_ENCODE_RATE };
+    e->enc->sample_rate = e->rate;
+    e->enc->time_base = (AVRational) { 1, e->rate };
     av_channel_layout_default(&e->enc->ch_layout, e->channels);
-    e->enc->sample_fmt = o->format == CB_ENCODE_MP3 ? AV_SAMPLE_FMT_S16P : AV_SAMPLE_FMT_S16;
-    e->enc->bits_per_raw_sample = 16;
+    e->enc->sample_fmt = o->format == CB_ENCODE_MP3 ? AV_SAMPLE_FMT_S16P
+                      : e->depth == 24 ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S16;
+    e->enc->bits_per_raw_sample = e->depth;
     if (o->format == CB_ENCODE_FLAC)
         e->enc->compression_level = 8;
     if (o->format == CB_ENCODE_MP3)
@@ -353,8 +362,9 @@ static int encode(Enc *e)
 {
     const CBEncodeOptions *o = e->o;
     CBPipelineOptions po = {
-        .format = { .sample = o->format == CB_ENCODE_MP3 ? CB_SAMPLE_S16P : CB_SAMPLE_S16,
-                    .rate = CB_ENCODE_RATE, .channels = e->channels },
+        .format = { .sample = o->format == CB_ENCODE_MP3 ? CB_SAMPLE_S16P
+                       : e->depth == 24 ? CB_SAMPLE_S32 : CB_SAMPLE_S16,
+                    .rate = e->rate, .channels = e->channels },
         .chunk = e->frame_size, .ahead = AHEAD,
         /* LAME's delay off the front: the file decodes in line */
         .offset = o->format == CB_ENCODE_MP3 ? CB_MAX(e->enc->initial_padding, 0) : 0,
@@ -364,7 +374,15 @@ static int encode(Enc *e)
     int ret = cb_pipeline_open(&p, e->path, &po);
     if (ret < 0)
         return ret;
-    int64_t limit = o->frames > 0 ? o->frames : -1;
+    int64_t limit = o->frames > 0 ? o->frames : -1, pad = limit;
+    if (limit > 0 && o->format == CB_ENCODE_MP3) {
+        /* An MP3 frame is 1152 samples and libmp3lame takes no shorter
+         * one: the content stops at the last whole frame at or before
+         * o->frames, the silence fills to the next (the file's length is
+         * its frames', as ever). */
+        limit = (limit / e->frame_size) * e->frame_size;
+        pad = ((o->frames + e->frame_size - 1) / e->frame_size) * e->frame_size;
+    }
     while (ret >= 0) {
         if (o->cancelled && o->cancelled(o->opaque)) {
             ret = CB_ERROR(ECANCELED);
@@ -384,6 +402,13 @@ static int encode(Enc *e)
         int n = c->nb;
         if (limit >= 0)
             n = (int)CB_MIN((int64_t)n, limit - e->sent);
+        if (limit >= 0 && n > 0 && o->format == CB_ENCODE_MP3)
+            /* The limit is in the encoder's frames and an MP3 frame is
+             * 1152 samples: the content stops at the last whole frame,
+             * the silence (below) fills to the next. Without a limit the
+             * source's tail goes to the encoder as its last frame, and
+             * LAME pads it. */
+            n = (n / e->frame_size) * e->frame_size;
         if (n > 0) {
             if ((ret = frame_of(e, c, n)) >= 0)
                 ret = send_frame(e, e->frame);
@@ -394,9 +419,10 @@ static int encode(Enc *e)
             break;
     }
     cb_pipeline_free(&p);
-    /* Silence to the length asked for when the decode ended first. */
-    while (ret >= 0 && limit > 0 && e->sent < limit)
-        ret = silence(e, (int)CB_MIN((int64_t)e->frame_size, limit - e->sent));
+    /* Silence to the length asked for when the decode ended first (an
+     * MP3's to the next whole frame). */
+    while (ret >= 0 && pad > 0 && e->sent < pad)
+        ret = silence(e, (int)CB_MIN((int64_t)e->frame_size, pad - e->sent));
     if (ret >= 0 && !e->sent)
         ret = CB_ERROR(ENODATA);
     return ret;
@@ -409,8 +435,16 @@ int cb_encode(const char *path, const CBEncodeOptions *o, CBEncoded *out)
     if (!path || !o || !o->write || (unsigned)o->format > CB_ENCODE_MP3 || o->channels < 0 ||
         o->channels > 2)
         return CB_ERROR(EINVAL);
+    int rate = o->rate ? o->rate : CB_ENCODE_RATE;
+    int depth = o->bit_depth ? o->bit_depth : 16;
+    if (o->format == CB_ENCODE_MP3) {
+        if (depth != 16 || (rate != CB_ENCODE_RATE && rate != 48000))
+            return CB_ERROR(EINVAL);
+    } else if ((depth != 16 && depth != 24) ||
+               (rate != CB_ENCODE_RATE && rate != 48000 && rate != 88200 && rate != 96000))
+        return CB_ERROR(EINVAL);
     cb_audio_init_logging();
-    Enc e = { .o = o, .path = path, .channels = o->channels };
+    Enc e = { .o = o, .path = path, .channels = o->channels, .rate = rate, .depth = depth };
     int ret = 0;
     if (!e.channels) {
         /* the source's, as the pipeline will make them */
@@ -438,13 +472,13 @@ int cb_encode(const char *path, const CBEncodeOptions *o, CBEncoded *out)
             cb_err("%s: encoding failed: %s", path, av_err2str(ret));
     } else if (out) {
         *out = (CBEncoded) {
-            .rate = CB_ENCODE_RATE, .channels = e.channels, .frames = e.sent, .size = e.size,
+            .rate = e.rate, .channels = e.channels, .frames = e.sent, .size = e.size,
         };
         if (o->format == CB_ENCODE_FLAC) {
             e.flac.valid = true;
-            e.flac.sample_rate = CB_ENCODE_RATE;
+            e.flac.sample_rate = e.rate;
             e.flac.channels = e.channels;
-            e.flac.bit_depth = 16;
+            e.flac.bit_depth = e.depth;
             e.flac.total_samples = e.sent;
             e.flac.first_frame_offset = e.size - e.packet_bytes;
             out->flac = e.flac;
