@@ -1419,9 +1419,6 @@ static void grid_strip(UiState *ui, int deck, ImVec2 a, ImVec2 b, const CBDeckSt
          UI_ICON_RIGHT },
         { "SET DOWNBEAT", "The beat nearest the playhead becomes beat 1", 112, grid && !locked, false,
          UI_ICON_NONE },
-        { "SET BAR 1", "The beat nearest the playhead becomes bar 1: the bars before it count "
-                      "backwards, and it can be moved back to an earlier one", 90, grid && !locked,
-          false, UI_ICON_NONE },
         { "SPLIT", "A new tempo section at the nearest beat", 58, grid && !locked, false,
          UI_ICON_NONE },
         { "MERGE", "Remove the section boundary nearest the playhead (in a dynamic passage: "
@@ -1446,8 +1443,8 @@ static void grid_strip(UiState *ui, int deck, ImVec2 a, ImVec2 b, const CBDeckSt
         gb.icon = tools[i].icon;
         gb.disabled = !tools[i].enabled;
         gb.lit = tools[i].lit;
-        gb.lit_col = i == 10 ? UI_RED : 0;
-        gb.font = i == 8 || i == 9 ? 12.0f : 0;
+        gb.lit_col = i == 9 ? UI_RED : 0;
+        gb.font = i == 7 || i == 8 ? 12.0f : 0;
         gb.rounding = -1;
         char id[16];
         snprintf(id, sizeof(id), "gt%d", i);
@@ -1455,7 +1452,7 @@ static void grid_strip(UiState *ui, int deck, ImVec2 a, ImVec2 b, const CBDeckSt
             clicked = i;
         ui_tooltip(tools[i].tip);
         x += w + PX(4);
-        if (i == 1 || i == 3 || i == 5 || i == 7 || i == 9)
+        if (i == 1 || i == 3 || i == 6 || i == 8)
             x += PX(8);
     }
 
@@ -1471,33 +1468,26 @@ static void grid_strip(UiState *ui, int deck, ImVec2 a, ImVec2 b, const CBDeckSt
         ui_grid_edited(ui, deck);
         break;
     case 5:
-        // SET BAR 1: the nearest beat becomes the bar 1 anchor; no beat is
-        // cut off, so the anchor can be moved back to an earlier one.
-        cb_grid_set_bar_one(&t->grid, pos);
-        cb_track_reanchor_cues(t);
-        ui_grid_edited(ui, deck);
-        break;
-    case 6:
         if (cb_grid_split_at(&t->grid, pos) >= 0)
             ui_grid_edited(ui, deck);
         break;
-    case 7:
+    case 6:
         if (cb_grid_merge_at(&t->grid, pos) >= 0)
             ui_grid_edited(ui, deck);
         break;
-    case 8:
+    case 7:
         if (cb_track_analysed(t) && cb_grid_double_at(&t->grid, pos) >= 0)
             ui_grid_edited(ui, deck);
         break;
-    case 9:
+    case 8:
         if (cb_track_analysed(t) && cb_grid_halve_at(&t->grid, pos) >= 0)
             ui_grid_edited(ui, deck);
         break;
-    case 10:
+    case 9:
         t->grid_locked = !t->grid_locked;
         cb_app_save_track(app, t);
         break;
-    case 11:
+    case 10:
         cb_app_analyse_track(app, t, CB_ANALYSE_ALL, true);
         cb_app_set_status(app, "Re-analysing %s", ui_title(t));
         break;

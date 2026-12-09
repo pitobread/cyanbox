@@ -82,8 +82,8 @@ The full width of the window. Rows, top to bottom:
    Phrase markers, `ui.phrase_bars`, default 4 bars; 0 off): a faint red
    `#E83A30` at 50 % line at the start of every N bars from bar 1 (the
    grid's first downbeat), the track's big structure (the drops, the
-   sections) at a glance. `SET BAR 1` in the grid strip moves bar 1 (and
-   with it the markers) to the beat at the playhead.
+   sections) at a glance; `SET DOWNBEAT` moves bar 1 (and with it the
+   markers) to the beat at the playhead.
 3. **Detail waveform** (220 at the player's natural height; it takes all
    the height the player has beyond its other rows): the detail tag
    (PWV7/PWV3/PWV5) scrolling under a fixed playhead (2 px, white, with a
@@ -200,16 +200,14 @@ The full width of the window. Rows, top to bottom:
    by the `GRID` button in the title row): BPM field (editable, Enter applies to the section under
    the playhead), `TAP` (tap tempo: ≥ 4 taps set the BPM, the first tap the
    downbeat if `SET` is then pressed), `◄ ►` nudge the grid ±5 ms (shift:
-   ±1 ms), `SET DOWNBEAT` (the nearest beat becomes beat 1), `SET BAR 1`
-   (the nearest beat becomes bar 1: the grid starts on it, the off-grid
-   intro before it cut off, RE-ANALYSE restores it), `SPLIT` (a new
-   section at the nearest beat), `MERGE` (remove the boundary nearest the
-   playhead), `×2`, `÷2` (double/halve the BPM of the section), `LOCK`
+   ±1 ms), `SET DOWNBEAT` (the nearest beat becomes beat 1), `SPLIT` (a
+   new section at the nearest beat), `MERGE` (remove the boundary nearest
+   the playhead), `×2`, `÷2` (double/halve the BPM of the section), `LOCK`
    (grid_locked toggle), `RE-ANALYSE`. Every change goes through
    `cb_ctl_grid_changed` and is saved at once. Cues set in bars follow
-   edits that move the grid (a shift, a tempo change); SET DOWNBEAT and
-   SET BAR 1 only renumber, so they re-express the cues' beat positions
-   without moving them off their times.
+   edits that move the grid (a shift, a tempo change); SET DOWNBEAT only
+   renumbers, so it re-expresses the cues' beat positions without moving
+   them off their times.
    The note at the strip's right end says `N sections · confidence` or,
    for a dynamic grid, `dynamic grid, N beats · confidence`.
 
