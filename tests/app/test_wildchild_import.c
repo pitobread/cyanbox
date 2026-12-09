@@ -16,7 +16,8 @@
  *    import's switch says - a track never processed is taken, a marked
  *    one runs again and takes the preset's name (a 48 kHz one among them),
  *    a file the encoder will not take is refused (byte for byte, no
- *    marker) and the batch goes on; a batch that all takes returns 0.
+ *    marker) and the batch goes on; off the UI thread, one batch at a
+ *    time (-EBUSY), the results applied as the ticks come.
  *
  * Usage: test_wildchild_import WAV FLAC48 FLAC32 SCRATCH_DIR */
 
@@ -191,16 +192,24 @@ int main(int argc, char **argv)
     CBTrack *again = cb_library_add_file(&app.lib, t_off, &err);
     CHECK(again, "the import went on: %s", err ? strerror(err) : "?");
 
-    /* On demand (M4, the track's context menu): the batch with the
-     * config's preset, whatever the import's switch says - `off` was
-     * never processed, `on48` is marked (balanced) and runs again, `bad`
-     * the encoder will not take. */
+    /* On demand (M4, the track's context menu), on the worker thread:
+     * the batch with the config's preset, whatever the import's switch
+     * says - `off` was never processed, `on48` is marked (balanced) and
+     * runs again, `bad` the encoder will not take. One batch at a time
+     * (-EBUSY); the results are applied on the owner thread, as the
+     * ticks come. */
     app.lib.cfg.wildchild_enabled = false;
     app.lib.cfg.wildchild_preset = CB_WILD_PRESET_BIG_BOOST;
     uint64_t ids[3] = { off->id, on48->id, bad->id };
     uint64_t h_off = hash_file(t_off);
     uint64_t h_bad = hash_file(t_bad);
-    CHECK(cb_app_wildchild_tracks(&app, ids, 3) == -ENOTSUP, "batch: the return");
+    CHECK(cb_app_wildchild_tracks(&app, ids, 3) == 0, "batch: the dispatch");
+    CHECK(cb_app_wildchild_tracks(&app, ids, 3) == -EBUSY, "batch: the overlap");
+    for (int i = 0; i < 2000000 && app.wildchild.running; i++)
+        cb_app_tick(&app);
+    CHECK(!app.wildchild.running, "batch: still running");
+    CHECK(app.wildchild.done == 2 && app.wildchild.failed == 1, "batch: the count (%d/%d)",
+          app.wildchild.done, app.wildchild.failed);
     CHECK(hash_file(t_off) != h_off, "batch: the unprocessed file stayed");
     CHECK(off && !strcmp(off->wc_preset, "big-boost"), "batch: the unprocessed marker (%s)",
           off ? off->wc_preset : "?");
@@ -211,6 +220,10 @@ int main(int argc, char **argv)
     /* A batch that all takes: 0 (the marked tracks run again). */
     uint64_t two[2] = { on->id, on48->id };
     CHECK(cb_app_wildchild_tracks(&app, two, 2) == 0, "batch: the clean run");
+    for (int i = 0; i < 2000000 && app.wildchild.running; i++)
+        cb_app_tick(&app);
+    CHECK(!app.wildchild.running, "batch: the clean run ran on");
+    CHECK(app.wildchild.done == 2 && app.wildchild.failed == 0, "batch: the clean count");
 
     cb_app_destroy(&app);
 

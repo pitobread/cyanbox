@@ -392,12 +392,16 @@ static void track_menu(UiState *ui)
         std::vector<uint64_t> ids = menu_tracks(ui, t);
         cb_app_tag_tracks(app, ids.data(), (int)ids.size());
     }
-    // Wildchild on demand: the selection through the chain with the
+    // Conditioning on demand: the selection through the chain with the
     // config's preset, whatever the import's switch says; a marked track
-    // runs again and the marker takes the preset's name.
-    if (ImGui::MenuItem("Process with Wildchild", nullptr, false, !t->missing)) {
+    // runs again and the marker takes the preset's name. Off the UI
+    // thread, one batch at a time: its results come back on the ticks
+    // (app->wildchild), so the item is disabled while one runs.
+    if (ImGui::MenuItem("Condition Tracks", nullptr, false,
+                        !t->missing && !app->wildchild.running)) {
         std::vector<uint64_t> ids = menu_tracks(ui, t);
-        cb_app_wildchild_tracks(app, ids.data(), (int)ids.size());
+        if (cb_app_wildchild_tracks(app, ids.data(), (int)ids.size()) == CB_ERROR(EBUSY))
+            cb_app_set_status(app, "Conditioning is already running");
     }
     ImGui::Separator();
     if (ImGui::BeginMenu("Set colour")) {

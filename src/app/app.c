@@ -237,6 +237,13 @@ struct CBAppPriv {
     CBMailbox *export_mb;
     CBCancel   export_cancel;
     int        export_phase;    /* enum ExportPhase */
+#ifdef CYANBOX_WILDCHILD
+    /* The conditioning's batch (cb_app_wildchild_tracks): one worker
+     * thread runs the chain per file and posts its reports; the owner
+     * applies them on the ticks (wildchild_tick). */
+    CBThreadPool *wildchild_pool;
+    CBMailbox    *wildchild_mb;
+#endif
     int64_t   *export_playlists;    /* ids of the selected playlists, taken at start */
     int        nb_export_playlists;
     CBLibrary  export_lib;      /* the snapshot the dry run and the real run export */
@@ -1199,32 +1206,150 @@ static int queue_analysis(CBApp *app, CBTrack *t, unsigned what, bool force, boo
 }
 
 #ifdef CYANBOX_WILDCHILD
-/* The run itself: process `t` in place with `preset`, mark the row (the
- * marker rides the refresh) and refresh the file's facts (the id, the
- * grid, the cues and the playlists stay). 0 when the file is Wildchild's,
- * -ERR otherwise (the file is untouched, no marker). */
+/* The worker's report of one track of the batch, posted to the owner's
+ * mailbox (wildchild_apply); track_id 0 is the end of the batch. */
+typedef struct WildMsg {
+    uint64_t track_id;
+    int      preset;      /* the preset that ran on the file */
+    int      err;         /* 0, or the chain's/encoder's -ERR */
+    double   lufs, peak;  /* the processed file's, for the status bar */
+} WildMsg;
+
+/* The worker's share of one track: the id, and a copy of the path (the
+ * row may go while the batch runs; the worker never touches the library).
+ */
+typedef struct WildItem {
+    uint64_t id;
+    char    *path;
+} WildItem;
+
+typedef struct WildBatch {
+    CBApp     *app;
+    int        preset;
+    WildItem  *items;
+    int       nb;
+} WildBatch;
+
+/* The batch's thread (one at a time): each file runs the chain in place
+ * with the batch's preset, one report per track and the end of the batch
+ * posted to the mailbox. The library is never touched here; the owner
+ * applies the results (wildchild_apply). */
+static void wildchild_batch(void *arg)
+{
+    WildBatch *b = arg;
+    CBApp     *app = b->app;
+    CBWildchildConfig wc;
+    cb_wildchild_config_default(&wc, b->preset);
+    for (int i = 0; i < b->nb; i++) {
+        CBWildchildProcessReport r = { 0 };
+        int ret = cb_wildchild_process_file(b->items[i].path, b->items[i].path, &wc, &r);
+        if (ret < 0)
+            cb_warn("wildchild: %s: %s", b->items[i].path, strerror(-ret));
+        WildMsg *m = malloc(sizeof(*m));
+        if (m) {
+            m->track_id = b->items[i].id;
+            m->preset = b->preset;
+            m->err = ret;
+            m->lufs = ret == 0 ? r.lufs_integrated : 0;
+            m->peak = ret == 0 ? r.true_peak_db : 0;
+            if (cb_mailbox_post(app->priv->wildchild_mb, m) < 0)
+                free(m);
+        }
+        free(b->items[i].path);
+    }
+    free(b->items);
+    WildMsg *end = malloc(sizeof(*end));
+    if (end) {
+        end->track_id = 0;  /* the end of the batch */
+        end->preset = 0;
+        end->err = 0;
+        end->lufs = 0;
+        end->peak = 0;
+        if (cb_mailbox_post(app->priv->wildchild_mb, end) < 0)
+            free(end);
+    }
+    free(b);
+}
+
+/* One track of the batch, done (owner thread): marked and refreshed
+ * (the marker rides the refresh; the id, the grid, the cues and the
+ * playlists stay), the word on the status bar. 0, or the refresh's -ERR. */
+static int wildchild_mark(CBApp *app, CBTrack *t, int preset, double lufs, double peak)
+{
+    snprintf(t->wc_preset, sizeof(t->wc_preset), "%s", cb_wildchild_preset_name(preset));
+    int ret = cb_library_refresh_track(&app->lib, t);
+    if (ret < 0)
+        return ret;
+    char name[128];
+    cb_app_set_status(app, "Conditioned %s to %s: %g LUFS, peak %g dBTP",
+                      track_name(t, name, sizeof(name)), cb_wildchild_preset_name(preset),
+                      lufs, peak);
+    return 0;
+}
+
+/* A report of the batch, one per track (owner thread, cb_app_tick). */
+static void wildchild_apply(CBApp *app, WildMsg *m)
+{
+    if (!m->track_id) {  /* the end of the batch: the summary */
+        app->wildchild.running = false;
+        char extra[96];
+        int e = 0;
+        if (app->wildchild.missing)
+            e += snprintf(extra + e, sizeof(extra) - e, ", %d missing", app->wildchild.missing);
+        if (app->wildchild.failed)
+            e += snprintf(extra + e, sizeof(extra) - e, ", %d failed (%s)", app->wildchild.failed,
+                          strerror(-app->wildchild.last_err));
+        cb_app_set_status(app, "Conditioned %d track%s to %s%s", app->wildchild.done,
+                          app->wildchild.done == 1 ? "" : "s",
+                          cb_wildchild_preset_name(app->wildchild.preset), extra);
+        return;
+    }
+    CBTrack *t = cb_library_find_id(&app->lib, m->track_id);
+    if (!t)
+        return;  /* the row went while the batch ran */
+    if (m->err < 0) {
+        app->wildchild.failed++;
+        app->wildchild.last_err = m->err;
+        return;
+    }
+    if (wildchild_mark(app, t, m->preset, m->lufs, m->peak) < 0) {
+        app->wildchild.failed++;
+        app->wildchild.last_err = CB_ERROR(ENOMEM);
+        return;
+    }
+    app->wildchild.done++;
+}
+
+/* The batch's reports, one a track (owner thread, cb_app_tick). */
+static bool wildchild_tick(CBApp *app)
+{
+    CBAppPriv *priv = app->priv;
+    WildMsg   *m;
+    bool       changed = false;
+    while ((m = cb_mailbox_take(priv->wildchild_mb))) {
+        wildchild_apply(app, m);
+        free(m);
+        changed = true;
+    }
+    return changed;
+}
+
+/* The run itself of the import's hook: process `t` in place with
+ * `preset` and mark the row (the marker rides the refresh; the id, the
+ * grid, the cues and the playlists stay). 0 when the file is
+ * Wildchild's, -ERR otherwise (the file is untouched, no marker). */
 static int wildchild_run(CBApp *app, CBTrack *t, int preset)
 {
     CBWildchildConfig wc;
     cb_wildchild_config_default(&wc, preset);
-    CBWildchildProcessReport r;
+    CBWildchildProcessReport r = { 0 };
     int ret = cb_wildchild_process_file(t->path, t->path, &wc, &r);
     if (ret < 0) {
         char name[128];
         cb_warn("wildchild: %s: %s", track_name(t, name, sizeof(name)), strerror(-ret));
         return ret;
     }
-    /* The file is Wildchild's now: mark the row (the marker rides the
-     * refresh) and refresh the file's facts (the id, the grid, the cues
-     * and the playlists stay). */
-    snprintf(t->wc_preset, sizeof(t->wc_preset), "%s", cb_wildchild_preset_name(preset));
-    if ((ret = cb_library_refresh_track(&app->lib, t)) < 0)
-        return ret;
-    char name[128];
-    cb_app_set_status(app, "Wildchild: %s to %s, %g LUFS, peak %g dBTP",
-                      track_name(t, name, sizeof(name)), cb_wildchild_preset_name(preset),
-                      r.lufs_integrated, r.true_peak_db);
-    return 0;
+    return wildchild_mark(app, t, preset, r.lufs_integrated, r.true_peak_db);
 }
 #endif
 
@@ -1252,10 +1377,19 @@ int cb_app_wildchild_tracks(CBApp *app, const uint64_t *ids, int n)
     (void) n;
     return 0;  /* the feature is off: never processed */
 #else
-    if (n < 0 || (n && !ids))
+    CBAppPriv *priv = app->priv;
+    if (n < 0 || (n && !ids) || !priv || !priv->wildchild_pool)
         return CB_ERROR(EINVAL);
+    if (!n)
+        return 0;
+    if (app->wildchild.running)
+        return CB_ERROR(EBUSY);  /* one batch at a time */
+
     int preset = CB_CLAMP(app->lib.cfg.wildchild_preset, 0, 2);
-    int ok = 0, missing = 0, failed = 0, last = 0;
+    WildItem *items = calloc((size_t)n, sizeof(*items));
+    if (!items)
+        return CB_ERROR(ENOMEM);
+    int nb = 0, missing = 0;
     for (int i = 0; i < n; i++) {
         CBTrack *t = cb_library_find_id(&app->lib, ids[i]);
         if (!t)
@@ -1264,25 +1398,51 @@ int cb_app_wildchild_tracks(CBApp *app, const uint64_t *ids, int n)
             missing++;
             continue;
         }
-        int ret = wildchild_run(app, t, preset);
-        if (ret < 0) {
-            failed++;
-            last = ret;
-        } else
-            ok++;
+        char *p = cb_strdup(t->path);
+        if (!p) {
+            while (nb)
+                free(items[--nb].path);
+            free(items);
+            return CB_ERROR(ENOMEM);
+        }
+        items[nb].id = t->id;
+        items[nb].path = p;
+        nb++;
     }
-    if (failed || missing) {
-        char extra[96];
-        int e = 0;
-        if (missing)
-            e += snprintf(extra + e, sizeof(extra) - e, ", %d missing", missing);
-        if (failed)
-            e += snprintf(extra + e, sizeof(extra) - e, ", %d failed (%s)", failed,
-                          strerror(-last));
-        cb_app_set_status(app, "Wildchild: %d to %s%s", ok,
-                          cb_wildchild_preset_name(preset), extra);
+    if (!nb) {
+        free(items);
+        return 0;  /* nothing present to run */
     }
-    return failed ? last : 0;
+    WildBatch *b = malloc(sizeof(*b));
+    if (!b) {
+        while (nb)
+            free(items[--nb].path);
+        free(items);
+        return CB_ERROR(ENOMEM);
+    }
+    b->app = app;
+    b->preset = preset;
+    b->items = items;
+    b->nb = nb;
+
+    app->wildchild.running = true;
+    app->wildchild.preset = preset;
+    app->wildchild.total = nb;
+    app->wildchild.done = 0;
+    app->wildchild.failed = 0;
+    app->wildchild.missing = missing;
+    app->wildchild.last_err = 0;
+    cb_app_set_status(app, "Conditioning %d track%s with %s...", nb, nb == 1 ? "" : "s",
+                      cb_wildchild_preset_name(preset));
+    if (cb_pool_submit(priv->wildchild_pool, wildchild_batch, b) < 0) {
+        while (nb)
+            free(items[--nb].path);
+        free(items);
+        free(b);
+        app->wildchild.running = false;
+        return CB_ERROR(ENOMEM);
+    }
+    return 0;
 #endif
 }
 
@@ -3688,6 +3848,14 @@ int cb_app_create(CBApp *app, const char *library_root, const CBPlayerOptions *p
     int ret = cb_mailbox_create(&priv->export_mb);
     if (ret < 0)
         goto fail;
+#ifdef CYANBOX_WILDCHILD
+    ret = cb_pool_create(&priv->wildchild_pool, 1, "wildchild");
+    if (ret < 0)
+        goto fail;
+    ret = cb_mailbox_create(&priv->wildchild_mb);
+    if (ret < 0)
+        goto fail;
+#endif
 
     /* Opening also checks which files went missing. */
     ret = cb_library_open(&app->lib, library_root);
@@ -3862,6 +4030,17 @@ void cb_app_destroy(CBApp *app)
     free(priv->export_playlists);
     if (priv->export_mb)
         cb_mailbox_destroy(priv->export_mb);
+#ifdef CYANBOX_WILDCHILD
+    if (priv->wildchild_pool) {
+        /* The batch's thread: wait for it to let go of its reports, then
+         * take the ones the owner never will. */
+        cb_pool_destroy(priv->wildchild_pool);
+        WildMsg *m;
+        while ((m = cb_mailbox_take(priv->wildchild_mb)))
+            free(m);
+        cb_mailbox_destroy(priv->wildchild_mb);
+    }
+#endif
     free(priv);
     app->priv = NULL;
 }
@@ -3904,6 +4083,10 @@ bool cb_app_tick(CBApp *app)
         changed = true;
     if (drain_jobs(app, app->jobs, RESULTS_PER_TICK))
         changed = true;
+#ifdef CYANBOX_WILDCHILD
+    if (wildchild_tick(app))
+        changed = true;
+#endif
 
     if (export_tick(app))
         changed = true;

@@ -88,6 +88,16 @@ typedef struct CBApp {
     /* The tag batch on `jobs` (cb_app_tag_tracks), 0 before the first; its
      * progress is the jobs' (cb_app_tag_progress). */
     uint64_t   tag_request;
+    /* The conditioning batch on its worker thread (cb_app_wildchild_tracks):
+     * `running` until the end of the batch is applied, `preset` the one
+     * that ran, `total`/`done`/`failed`/`missing` of the selection,
+     * `last_err` the last -ERR of the batch (0 when none). */
+    struct {
+        bool running;
+        int  preset;
+        int  total, done, failed, missing;
+        int  last_err;
+    } wildchild;
     char       status[256];         /* last message */
     int64_t    status_time;         /* when it was set (cb_time_us) */
     unsigned   last_error_count;
@@ -223,15 +233,17 @@ unsigned cb_app_analysis_needed(const CBApp *app, const CBTrack *t, unsigned wha
  * next import tries again), and the import goes on. 0 when it did it or
  * skipped, -ERR otherwise (the file is untouched). */
 int  cb_app_wildchild_track(CBApp *app, CBTrack *t);
-/* Wildchild on demand (the track's context menu): each listed track is
- * processed in place with the config's preset, whatever wildchild.enabled
- * says and whether the row is already marked (re-processing: the chain
- * runs again and the marker takes the current preset's name). Unknown ids
- * and missing files are skipped; a file the encoder will not take is left
- * byte for byte (warned, no marker) and the batch goes on. 0 when every
- * present file was processed, the last encoder's error otherwise; the
- * status bar reports the summary, the id, grid, cues and playlists stay.
- */
+/* Conditioning on demand (the track's context menu): each listed track
+ * is processed in place with the config's preset, whatever
+ * wildchild.enabled says and whether the row is already marked
+ * (re-processing: the chain runs again and the marker takes the current
+ * preset's name). Unknown ids and missing files are skipped; a file the
+ * encoder will not take is left byte for byte (warned, no marker) and
+ * the batch goes on. Off the UI thread (one batch at a time): 0 when
+ * dispatched, -EBUSY when one is already running, -EINVAL otherwise;
+ * the results are applied on the ticks, the progress on app->wildchild
+ * (running, done, failed, last_err), the status bar reports each track
+ * and the summary; the id, grid, cues and playlists stay. */
 int  cb_app_wildchild_tracks(CBApp *app, const uint64_t *ids, int n);
 int  cb_app_add_path(CBApp *app, const char *path);  /* add + queue analysis */
 void cb_app_save_track(CBApp *app, CBTrack *t);      /* to the library now */
