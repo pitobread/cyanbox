@@ -94,6 +94,7 @@ typedef struct CBConfig {
     int   phrase_bars;          /* the phrase marker's period in bars from the
                                    grid's first beat, 0 = off; 4 */
     float split_player, split_tree;   /* remembered splitter positions, 0 = default */
+    bool  info_collapsed;             /* the INFO panel tucked into its strip */
 } CBConfig;
 
 void cb_config_free(CBConfig *c);

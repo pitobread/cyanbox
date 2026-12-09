@@ -1351,6 +1351,21 @@ static void path_fact(const char *name, const char *path)
         ImGui::SetTooltip("%s", path);
 }
 
+// The panel's fold chevron, the draw list's (a font glyph it is not):
+// pointing right while the panel is open (it tucks to the right edge),
+// pointing left while it is the strip (it opens back to the left).
+static void chevron_face(UiState *ui, ImDrawList *dl, ImVec2 c, bool open, ImU32 col)
+{
+    float r = PX(4), wt = PX(1.5f);
+    if (open) {
+        dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y), col, wt);
+        dl->AddLine(ImVec2(c.x + r, c.y), ImVec2(c.x - r, c.y + r), col, wt);
+    } else {
+        dl->AddLine(ImVec2(c.x + r, c.y - r), ImVec2(c.x - r, c.y), col, wt);
+        dl->AddLine(ImVec2(c.x - r, c.y), ImVec2(c.x + r, c.y + r), col, wt);
+    }
+}
+
 void ui_info_panel(UiState *ui, ImVec2 size)
 {
     CBApp *app = ui->app;
@@ -1372,6 +1387,29 @@ void ui_info_panel(UiState *ui, ImVec2 size)
     ImGui::PushFont(ui->font_bold, 0.0f);
     ImGui::TextUnformatted("INFO");
     ImGui::PopFont();
+    // The fold, at the row's right edge: the panel tucks to its strip, the
+    // setting remembered. SameLine's offset is local to the window's left
+    // edge, not the cursor, so the pin goes through the cursor plus the
+    // avail, the row's right edge.
+    {
+        float bw = PX(18);
+        float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        ImGui::SameLine(right - bw - ImGui::GetWindowPos().x);
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        ImVec2 sz(bw, ImGui::GetFrameHeight());
+        if (ImGui::InvisibleButton("##info_fold", sz)) {
+            ui->info_collapsed = true;
+            app->lib.cfg.info_collapsed = true;
+            ui_save_config(ui);
+        }
+        bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        if (hot)
+            dl->AddRectFilled(p, ImVec2(p.x + bw, p.y + sz.y),
+                              ImGui::GetColorU32(ImGuiCol_FrameBgHovered));
+        chevron_face(ui, dl, ImVec2(p.x + bw * 0.5f, p.y + sz.y * 0.5f), true,
+                     ImGui::GetColorU32(ImGuiCol_Text, 0.75f));
+    }
     ImGui::Separator();
     if (!t) {
         ImGui::TextDisabled("Select a track.");
@@ -1403,7 +1441,6 @@ void ui_info_panel(UiState *ui, ImVec2 size)
     if (ImGui::IsItemDeactivatedAfterEdit())
         info_commit_tags(ui, t);
     ImGui::PopStyleVar();
-
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("Rating");
     ImGui::SameLine(label_w);
@@ -1485,5 +1522,30 @@ void ui_info_panel(UiState *ui, ImVec2 size)
     path_fact("Path", t->path);
     if (t->missing)
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(UI_ACCENT), "The file is missing.");
+    ImGui::EndChild();
+}
+
+void ui_info_strip(UiState *ui, ImVec2 size)
+{
+    CBApp *app = ui->app;
+    // The panel tucked away: a slim strip at the right edge, the whole of
+    // it the button back to the panel, its face the chevron pointing left.
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, UI_PANEL);
+    ImGui::BeginChild("##info_strip", size, 0, 0);
+    ImGui::PopStyleColor();
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImVec2 sz(ImGui::GetContentRegionAvail().x, size.y);
+    if (ImGui::InvisibleButton("##info_open", sz)) {
+        ui->info_collapsed = false;
+        app->lib.cfg.info_collapsed = false;
+        ui_save_config(ui);
+    }
+    bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (hot)
+        dl->AddRectFilled(p, ImVec2(p.x + sz.x, p.y + sz.y),
+                          ImGui::GetColorU32(ImGuiCol_FrameBgHovered));
+    chevron_face(ui, dl, ImVec2(p.x + sz.x * 0.5f, p.y + PX(16)), false,
+                 ImGui::GetColorU32(ImGuiCol_Text, 0.75f));
     ImGui::EndChild();
 }

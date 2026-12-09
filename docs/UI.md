@@ -37,8 +37,10 @@ overview gave up, went to the detail waveform. Whatever the
 player has beyond its fixed rows goes to the detail waveform. The deck
 band / browser split and the tree / table split are draggable (ImGui
 splitters) and remembered in the library's `ui.split_player` and
-`ui.split_tree` settings. The info panel is always shown, 260 wide, right
-of the table.
+`ui.split_tree` settings. The info panel is 260 wide, right of the table;
+its header's chevron tucks it into a slim strip at the right edge
+(`ui.info_collapsed`, the table taking the room), and the strip's chevron
+opens it again.
 
 Colours (ImGui style): window background `#121212`, panels `#1E1E1E`,
 raised buttons `#2B2B2B`, text `#E6E6E6`, dim text `#8A8A8A`, accent (the

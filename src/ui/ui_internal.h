@@ -259,10 +259,12 @@ struct UiState {
     ImFont *font_bold;         // NULL: the regular font
     float  font_base;          // style.FontSizeBase at init
 
-    // Layout: the splits are CBConfig's (split_player, split_tree); the rest
-// is ImGui's ini text kept in the library's "ui.layout" setting (ui.cpp).
+    // Layout: the splits and the info panel's fold are CBConfig's (split_player,
+// split_tree, info_collapsed); the rest is ImGui's ini text kept in the
+// library's "ui.layout" setting (ui.cpp).
     float  deck_split;         // fraction of the height for the player, < 0: the default
     float  tree_width;         // logical pixels
+    bool   info_collapsed;     // the INFO panel tucked into its strip (ui.info_collapsed)
     bool   detail_half;        // rekordbox 2 PLAYER half-height detail instead of CDJ centred
     int    traffic_light;      // CBKeyReach of the table's key highlight
 
@@ -564,6 +566,7 @@ double ui_zoom_step(double bars, int dir);
 
 void ui_browser(UiState *ui, ImVec2 size);
 void ui_info_panel(UiState *ui, ImVec2 size);
+void ui_info_strip(UiState *ui, ImVec2 size);   // the info panel, tucked away
 void ui_select_only(UiState *ui, uint64_t id);
 bool ui_is_selected(const UiState *ui, uint64_t id);
 void ui_remove_from_playlist(UiState *ui);

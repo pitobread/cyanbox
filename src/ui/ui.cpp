@@ -1217,23 +1217,30 @@ static void menu_bar(UiState *ui)
         ImGui::EndMenu();
     }
 
-    // The window's controls, at the bar's right edge: minimize, maximize
-    // (the restore while maximized), and the exit, which takes the Quit's
-    // path (app->quit, the window's close requested).
+    // The window's controls, pinned to the bar's right edge with the bar's
+    // own padding, evenly spaced: minimize, maximize (the restore while
+    // maximized), and the exit, which takes the Quit's path (app->quit, the
+    // window's close requested). SameLine's offset is local to the window's
+    // left edge, not the cursor, so the pin goes through the cursor plus
+    // the avail, the bar's right edge.
     {
-        float bw = PX(34), gap = 0.0f;
+        float bw = PX(34), gap = PX(2), pad = PX(6);
+        float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+        float local = right - pad - (3 * bw + 2 * gap) - ImGui::GetWindowPos().x;
         bool maximized = app->window && cb_window_maximized(app->window);
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 3 * bw - 2 * gap);
-        if (window_control(ui, "##win_min", 0) && app->window)
-            cb_window_minimize(app->window);
-        ImGui::SameLine(0.0f, gap);
-        if (window_control(ui, "##win_max", maximized ? 2 : 1) && app->window)
-            cb_window_toggle_maximize(app->window);
-        ImGui::SameLine(0.0f, gap);
-        if (window_control(ui, "##win_exit", 3)) {
-            app->quit = true;
-            if (app->window)
-                cb_window_request_close(app->window);
+        if (local >= 0.0f) {
+            ImGui::SameLine(local);
+            if (window_control(ui, "##win_min", 0) && app->window)
+                cb_window_minimize(app->window);
+            ImGui::SameLine(0.0f, gap);
+            if (window_control(ui, "##win_max", maximized ? 2 : 1) && app->window)
+                cb_window_toggle_maximize(app->window);
+            ImGui::SameLine(0.0f, gap);
+            if (window_control(ui, "##win_exit", 3)) {
+                app->quit = true;
+                if (app->window)
+                    cb_window_request_close(app->window);
+            }
         }
     }
     ImGui::EndMenuBar();
@@ -1737,6 +1744,7 @@ int cb_ui_init(CBApp *app)
         ui->deck_split = ImClamp(cfg->split_player, 0.2f, 0.8f);
     if (cfg->split_tree > 0)
         ui->tree_width = ImClamp(cfg->split_tree, 120.0f, 600.0f);
+    ui->info_collapsed = cfg->info_collapsed;
     int reach = cb_key_reach_parse(cfg->traffic_light);
     ui->traffic_light = reach >= 0 ? reach : CB_KEY_REACH_RELATED3;
     double bars = cfg->detail_bars > 0 ? cfg->detail_bars : 12;
@@ -2048,14 +2056,19 @@ bool cb_ui_frame(CBApp *app)
         app->lib.cfg.split_tree = ui->tree_width;
         ui_save_config(ui);
     }
-    // Tree | table | info, the info panel always there.
+    // Tree | table | info; the info panel tucks into a slim strip at the
+    // right edge (ui->info_collapsed, remembered as ui.info_collapsed),
+    // which gives the table the room back.
     float tx = origin.x + gap + tree_w + split_h;
     float tw = origin.x + avail.x - gap - tx;
-    float info_w = ImMin(PX(260), tw * 0.4f);
+    float info_w = ui->info_collapsed ? PX(20) : ImMin(PX(260), tw * 0.4f);
     ImGui::SetCursorScreenPos(ImVec2(tx, by));
     ui_browser(ui, ImVec2(tw - info_w - gap, bh - gap));
     ImGui::SetCursorScreenPos(ImVec2(tx + tw - info_w, by));
-    ui_info_panel(ui, ImVec2(info_w, bh - gap));
+    if (ui->info_collapsed)
+        ui_info_strip(ui, ImVec2(info_w, bh - gap));
+    else
+        ui_info_panel(ui, ImVec2(info_w, bh - gap));
 
     status_bar(ui, ImVec2(origin.x, origin.y + body_h), ImVec2(origin.x + avail.x, origin.y + avail.y));
     ImGui::End();
