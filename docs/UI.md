@@ -13,7 +13,9 @@ deck, no sync and no mixer.
 
 Dark theme, no decorations at all: the window is borderless, which on
 Wayland asks for client-side decoration and draws none, so sway and the
-like draw no title bar either. Default
+like draw no title bar either; the menu bar's right edge carries the
+window's own controls — minimize, maximize (restore while maximized), and
+exit. Default
 1600×900, everything resizes. Three bands, top to bottom:
 
 ```
@@ -520,7 +522,9 @@ PRO DJ LINK window; Push settings, which sends the Player and Mixer
 settings as they are now to every player and mixer on the link, the way
 rekordbox's Remote Settings does, greyed out with none there, and says in
 the status bar how many it reached and how many of the players play, which
-keep their own).
+keep their own). At the bar's right edge, past the menus, sit the
+window's controls — minimize, maximize (restore while maximized), and the
+exit, as the File menu's Quit.
 "Unanalysed" includes results an older analyser made; the
 interface queues those by itself when it opens the library (README.md,
 Analyser versions), with the usual progress in the status bar. Tags never are:

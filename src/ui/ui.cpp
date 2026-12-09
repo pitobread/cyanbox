@@ -988,6 +988,45 @@ static ImVec2 item_centre()
     return ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
 }
 
+// The window's controls, at the menu bar's right edge: the window is
+// borderless, so the bar carries the minimize, the maximize/restore, and
+// the exit. Each is an invisible button whose face the window's draw list
+// draws (a line, a frame, two frames, a cross), so it needs no glyph in
+// the font. `face`: 0 minimize, 1 maximize, 2 restore, 3 exit.
+static bool window_control(UiState *ui, const char *id, int face)
+{
+    float bw = PX(34);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImVec2 sz(bw, ImGui::GetFrameHeight());
+    bool clicked = ImGui::InvisibleButton(id, sz);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+    if (hot)
+        dl->AddRectFilled(p, ImVec2(p.x + bw, p.y + sz.y),
+                          ImGui::GetColorU32(ImGuiCol_FrameBgHovered));
+    float pad = PX(7);
+    ImVec2 a(p.x + pad, p.y + pad), b(p.x + bw - pad, p.y + sz.y - pad);
+    ImU32 col = hot ? ImGui::GetColorU32(ImGuiCol_Text) : ImGui::GetColorU32(ImGuiCol_Text, 0.75f);
+    float wt = PX(1.5f);
+    switch (face) {
+    case 0: // minimize: one line
+        dl->AddLine(ImVec2(a.x, b.y), ImVec2(b.x, b.y), col, wt);
+        break;
+    case 1: // maximize: a frame
+        dl->AddRect(a, b, col, 0.0f, wt, 0);
+        break;
+    case 2: // restore: two offset frames
+        dl->AddRect(ImVec2(a.x + PX(3), a.y), ImVec2(b.x, b.y - PX(3)), col, 0.0f, wt, 0);
+        dl->AddRect(a, ImVec2(b.x - PX(3), b.y), col, 0.0f, wt, 0);
+        break;
+    default: // exit: a cross
+        dl->AddLine(a, b, col, wt);
+        dl->AddLine(ImVec2(b.x, a.y), ImVec2(a.x, b.y), col, wt);
+        break;
+    }
+    return clicked;
+}
+
 static void menu_bar(UiState *ui)
 {
     CBApp *app = ui->app;
@@ -1176,6 +1215,26 @@ static void menu_bar(UiState *ui)
         if (ImGui::MenuItem("About cyanbox"))
             ui->dlg_about = true;
         ImGui::EndMenu();
+    }
+
+    // The window's controls, at the bar's right edge: minimize, maximize
+    // (the restore while maximized), and the exit, which takes the Quit's
+    // path (app->quit, the window's close requested).
+    {
+        float bw = PX(34), gap = 0.0f;
+        bool maximized = app->window && cb_window_maximized(app->window);
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 3 * bw - 2 * gap);
+        if (window_control(ui, "##win_min", 0) && app->window)
+            cb_window_minimize(app->window);
+        ImGui::SameLine(0.0f, gap);
+        if (window_control(ui, "##win_max", maximized ? 2 : 1) && app->window)
+            cb_window_toggle_maximize(app->window);
+        ImGui::SameLine(0.0f, gap);
+        if (window_control(ui, "##win_exit", 3)) {
+            app->quit = true;
+            if (app->window)
+                cb_window_request_close(app->window);
+        }
     }
     ImGui::EndMenuBar();
 }

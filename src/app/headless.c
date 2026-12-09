@@ -49,6 +49,19 @@ void cb_window_request_close(CBWindow *w)
 {
 }
 
+void cb_window_minimize(CBWindow *w)
+{
+}
+
+void cb_window_toggle_maximize(CBWindow *w)
+{
+}
+
+bool cb_window_maximized(const CBWindow *w)
+{
+    return false;
+}
+
 void cb_window_begin_frame(CBWindow *w)
 {
 }

@@ -55,6 +55,12 @@ bool cb_window_should_close(const CBWindow *w);
  * hidden, minimised): it then sends no frame callbacks and nothing is drawn. */
 bool cb_window_hidden(const CBWindow *w);
 void cb_window_request_close(CBWindow *w);
+/* Minimize, or toggle maximize/restore (the compositor decides how it
+ * takes them; the window's events carry the state back). */
+void cb_window_minimize(CBWindow *w);
+void cb_window_toggle_maximize(CBWindow *w);
+/* True while the window is maximized (the control's face). */
+bool cb_window_maximized(const CBWindow *w);
 /* Begins an ImGui frame (NewFrame). */
 void cb_window_begin_frame(CBWindow *w);
 /* Renders the ImGui draw data, submits, presents, and asks the compositor
