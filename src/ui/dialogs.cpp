@@ -424,7 +424,7 @@ static void analysis_settings(UiState *ui)
     }
     ImGui::TextDisabled("Waveforms are always made.");
 
-    ImGui::SeparatorText("Wildchild");
+    ImGui::SeparatorText("Track conditioning");
     bool wce = cfg->wildchild_enabled;
     if (ImGui::Checkbox("Process files on import", &wce)) {
         cfg->wildchild_enabled = wce;
@@ -452,11 +452,12 @@ static void analysis_settings(UiState *ui)
     }
     ImGui::EndDisabled();
 
+    ImGui::SeparatorText("Beat analysis");
     int bt_batch = cfg->beatthis_batch;
     if (bt_batch < 1 || bt_batch > 4)
         bt_batch = 1;
     ImGui::SetNextItemWidth(PX(120));
-    if (ImGui::SliderInt("Beat This batch size", &bt_batch, 1, 4)) {
+    if (ImGui::SliderInt("Processing streams", &bt_batch, 1, 4)) {
     cfg->beatthis_batch = bt_batch;
     changed = true;
 }
