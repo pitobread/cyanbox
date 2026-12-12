@@ -12,13 +12,16 @@
  *   -EIO.
  * - A SIGBUS that is not a read of a mapping still ends the program (a
  *   child touches a page past the end of a mapping of its own, outside
- *   the guard, once the guard's handler is installed). */
+ *   the guard, once the guard's handler is installed; the death the test,
+ *   the core dump not, the child's RLIMIT_CORE zeroed before it faults).
+ */
 
 #include "cyanbox/audio.h"
 
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -157,6 +160,9 @@ static void check_other_sigbus(const char *path, const int16_t *pcm, int64_t n)
     fresh_wav(path, pcm, n);
     pid_t pid = fork();
     if (pid == 0) {
+        /* The death the test's, the dump not: the kernel records none */
+        struct rlimit no_core = { 0, 0 };
+        setrlimit(RLIMIT_CORE, &no_core);
         /* The guard's handler installed, then a page past the end of a
          * mapping no guarded read is reading */
         alarm(10);
