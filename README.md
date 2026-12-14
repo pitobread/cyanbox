@@ -8,7 +8,7 @@ all your files.
 The testing branch is just that, experimental and bugfixes, it may be broken sometimes.
 
 It also has some ease of use add ons that I found over using cyanbox to make 
-life a little bit easier.
+the user experience a bit smoother.
 
 
 
