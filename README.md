@@ -1,9 +1,11 @@
 This fork of Cyanbox adds in a few features. It has the option to change
-how many tracks encode at the same time and it also has a built in EQ to 
+how many tracks encode at the same time(main) and it also has a built in EQ to 
 change the LUFS when enabled so the overall loudness stays the same on 
 your CDJ prepped Audio on the wildchild branch  This re writes your files so it is best to copy 
 your playlist to a separate folder unless you want the eq'ing applied to 
 all your files.
+
+The testing branch is just that, experimental and bugfixes, it may be broken sometimes.
 
 It also has some ease of use add ons that I found over using cyanbox to make 
 life a little bit easier.
