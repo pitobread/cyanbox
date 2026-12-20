@@ -339,7 +339,12 @@ decks' plays here, and what was added to it by hand; kept in the library;
 every play, a track as often as it was played, with the count of its
 plays; a click shows it in its own order backwards, the latest first
 and `#` counting down, until a header picks another order, which leaving
-it puts back. In its own order, either way round, a separator lower than
+it puts back; the CDJ's sessions under it as their own nodes, newest
+first, a count of their plays each (a player keeps one history list per
+session, docs/onelibrary.md: the stick's OneLibrary DB carries the lists
+it played), a click on one shows its plays in the order they were
+played, `#` counting up, until a header picks another order. In its own
+order, either way round, a separator lower than
 a row stands between sets, where more than 15 minutes pass between two
 plays (`CB_APP_HISTORY_GAP`), counted over every play: `Set ended Sun 19
 Oct 23:46 · next started 01:10`, by the clock whichever way the rows go,

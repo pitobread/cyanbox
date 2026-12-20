@@ -1214,16 +1214,25 @@ static void sync_detail(const CBSyncItem *it, char *buf, size_t size)
         else
             snprintf(buf, size, "at %.15s%s%s%s", t, len, it->cue.name[0] ? " - " : "", it->cue.name);
         break;
-    case CB_SYNC_PLAY:
+    case CB_SYNC_PLAY: {
+        // The list it came off (a CDJ keeps one per session), its entry
+        // number in the list, the time where the player gave one.
+        char lead[80] = "";
+        if (it->session[0])
+            snprintf(lead, sizeof(lead), "%s, entry %d", it->session, it->play_index + 1);
+        else
+            snprintf(lead, sizeof(lead), "history entry %d", it->play_index + 1);
         if (it->played_at > 0) {
             time_t tt = (time_t)it->played_at;
             struct tm tm;
+            char when[32];
             localtime_r(&tt, &tm);
-            strftime(buf, size, "played %Y-%m-%d %H:%M", &tm);
-        } else {
-            snprintf(buf, size, "played (history entry %d, no time)", it->play_index + 1);
-        }
+            strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
+            snprintf(buf, size, "%s, played %s", lead, when);
+        } else
+            snprintf(buf, size, "%s, no time", lead);
         break;
+    }
     case CB_SYNC_SETTING: {
         // As the Player settings dialog shows them: both values are in
         // the listed form (cb_stick_diff decodes the stick's bytes and the

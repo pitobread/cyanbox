@@ -476,7 +476,7 @@ static void track_menu(UiState *ui)
             int added = 0;
             for (uint64_t id : menu_tracks(ui, t)) {
                 CBTrack *s = cb_library_find_id(&app->lib, id);
-                added += s && cb_library_history_add(&app->lib, s, (int64_t)time(nullptr), 0) >= 0;
+                added += s && cb_library_history_add(&app->lib, s, (int64_t)time(nullptr), 0, NULL) >= 0;
             }
             cb_app_set_status(app, "Added %d track%s to the History", added, added == 1 ? "" : "s");
         }
@@ -1121,9 +1121,12 @@ void ui_browser(UiState *ui, ImVec2 size)
     // Header: the view and its count, the search field.
     float hh = PX(30);
     ImGui::SetCursorScreenPos(ImVec2(a.x + PX(8), a.y));
+    char hist_view[160] = "";
+    if (app->current_history && app->current_history_session)
+        snprintf(hist_view, sizeof(hist_view), "History \xC2\xB7 %s", app->current_history_session);
     const char *view = app->current_playlist ? app->current_playlist->name
                      : app->current_tag_list ? "Tag List"
-                     : app->current_history ? "History"
+                     : app->current_history ? (app->current_history_session ? hist_view : "History")
                      : app->current_album_artist ? (app->current_album_artist[0]
                                                     ? app->current_album_artist : "None")
                      : !app->current_album   ? "Collection"

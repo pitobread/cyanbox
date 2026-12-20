@@ -126,6 +126,32 @@ static int read_stick(const char *path, uint8_t **b, size_t *n)
     return ret;
 }
 
+/* The library's id, as the CRC-32 of the little-endian bytes the marker's
+ * prefix is taken over (the diff's own). */
+static uint32_t test_crc32(uint32_t crc, const void *data, size_t size)
+{
+    const uint8_t *p = data;
+    crc = ~crc;
+    for (size_t i = 0; i < size; i++) {
+        crc ^= p[i];
+        for (int k = 0; k < 8; k++)
+            crc = crc & 1 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+    }
+    return ~crc;
+}
+
+/* The export's sync record, the stick's key in the library's settings. */
+static int stick_uuid(char uuid[17])
+{
+    uint8_t *b;
+    size_t n;
+    if (read_stick("/PIONEER/cyanbox/sync.txt", &b, &n) < 0)
+        return -1;
+    int r = sscanf((char *)b, "cyanbox-sync 1\nuuid %16s", uuid) == 1 ? 0 : -1;
+    free(b);
+    return r;
+}
+
 static int count_items(CBLibrary *lib, enum CBSyncKind kind, CBSyncItem **out, int *nb_out)
 {
     CBStickState s;
@@ -577,10 +603,19 @@ static void play_a_gig(CBLibrary *lib)
     sqlite3 *db;
     CHECK_EQ(cb_onelibrary_open_plain(plain, pn, &db), 0);
     free(plain);
+    /* Two sessions as the CDJ keeps them, each a list of its own, and a
+     * third the backfill's (its marker an old build leaves behind). */
     char *sql = cb_asprintf("INSERT INTO history VALUES (1, 0, 'HISTORY 001', 0, 0);"
-                            "INSERT INTO history_content VALUES (1, %llu, 1), (1, %llu, 2);",
+                            "INSERT INTO history_content VALUES (1, %llu, 1), (1, %llu, 2);"
+                            "INSERT INTO history VALUES (2, 0, 'HISTORY 002', 0, 0);"
+                            "INSERT INTO history_content VALUES (2, %llu, 1), (2, %llu, 2);"
+                            "INSERT INTO history VALUES (3, 0, 'HISTORY 003', 0, 0);"
+                            "INSERT INTO history_content VALUES (3, %llu, 1);",
                             (unsigned long long)track_named(lib, "two.mp3")->id,
-                            (unsigned long long)one->id);
+                            (unsigned long long)one->id,
+                            (unsigned long long)one->id,
+                            (unsigned long long)track_named(lib, "two.mp3")->id,
+                            (unsigned long long)track_named(lib, "three.wav")->id);
     CHECK_EQ(sqlite3_exec(db, sql, NULL, NULL, NULL), SQLITE_OK);
     free(sql);
     sqlite3_int64 sz;
@@ -673,10 +708,32 @@ int main(void)
     free(items);
 
     play_a_gig(&lib);
+    /* HISTORY 003's marker as a build before the CDJ's sessions wrote it
+     * (no history mark): the first diff must backfill its plays' session
+     * from the marker and not propose them. */
+    {
+        char uuid[17];
+        uint32_t le = track_named(&lib, "three.wav")->id;
+        uint32_t crc = test_crc32(0, &le, 4);
+        CHECK_EQ(stick_uuid(uuid), 0);
+        char key[64], val[64];
+        snprintf(key, sizeof(key), "sync.history.%s.o3", uuid);
+        snprintf(val, sizeof(val), "1:%08x", crc);
+        CHECK_EQ(cb_library_setting_set(&lib, key, val), 0);
+    }
     CHECK_EQ(count_items(&lib, CB_SYNC_HOT_CUE_SET, &items, &nb), 1);
     int plays = 0, added = 0, settings = 0;
+    int n001 = 0, n002 = 0;
     for (int i = 0; i < nb; i++) {
-        plays += items[i].kind == CB_SYNC_PLAY;
+        if (items[i].kind == CB_SYNC_PLAY) {
+            plays++;
+            /* The proposed plays carry the list's name, the session the
+             * apply will write the rows under. */
+            if (!strcmp(items[i].session, "HISTORY 001"))
+                n001++;
+            else if (!strcmp(items[i].session, "HISTORY 002"))
+                n002++;
+        }
         added += items[i].kind == CB_SYNC_MEMORY_ADDED;
         if (items[i].kind == CB_SYNC_SETTING) {
             settings++;
@@ -687,10 +744,12 @@ int main(void)
         if (items[i].kind == CB_SYNC_HOT_CUE_SET)
             CHECK_STR(items[i].cue.color, "blue");
     }
-    CHECK_EQ(plays, 2);
+    CHECK_EQ(plays, 4);
+    CHECK_EQ(n001, 2);
+    CHECK_EQ(n002, 2);
     CHECK_EQ(added, 1);
     CHECK_EQ(settings, 1);
-    CHECK_EQ(nb, 5);
+    CHECK_EQ(nb, 7);
     free(items);
 
     /* Unsynced changes block the export. */
@@ -701,35 +760,55 @@ int main(void)
     int idx = cb_track_hot_cue(one, 0);
     double before = idx >= 0 ? one->cues[idx].time : 0;
     int two_plays = track_named(&lib, "two.mp3")->play_count;
-    CHECK_EQ(cb_pull(&lib, stick, NULL, NULL), 5);
+    int one_plays = track_named(&lib, "one.flac")->play_count;
+    int three_plays = track_named(&lib, "three.wav")->play_count;
+    CHECK_EQ(cb_pull(&lib, stick, NULL, NULL), 7);
     idx = cb_track_hot_cue(one, 0);
     CHECK(idx >= 0 && fabs(one->cues[idx].time - before - 1.0) < 0.002);
     CHECK(idx >= 0 && !strcmp(one->cues[idx].color, "blue"));
     CHECK(cb_track_memory_cue_at(one, 10.0, 0.02) >= 0);
-    CHECK_EQ(track_named(&lib, "two.mp3")->play_count, two_plays + 1);
+    CHECK_EQ(track_named(&lib, "two.mp3")->play_count, two_plays + 2);
+    CHECK_EQ(track_named(&lib, "one.flac")->play_count, one_plays + 2);
+    /* The backfill's track was already counted by the old build's apply:
+     * not counted again. */
+    CHECK_EQ(track_named(&lib, "three.wav")->play_count, three_plays);
     /* The stick's plays are on the app's History, as the player 0 rows
-     * (the view reads deck_history; the play table alone would not show
-     * them there). */
+     * named their CDJ sessions (the view reads deck_history; the play
+     * table alone would not show them there). HISTORY 003's came off the
+     * backfill, from its old marker. */
     CBHistoryEntry *hist;
     int nh;
     CHECK_EQ(cb_library_history(&lib, &hist, &nh), 0);
-    CHECK(nh == 2 && hist[0].player == 0 && hist[1].player == 0 &&
-          hist[0].track_id != hist[1].track_id &&
-          (hist[0].track_id == track_named(&lib, "two.mp3")->id ||
-           hist[0].track_id == track_named(&lib, "one.flac")->id));
+    int s001 = 0, s002 = 0, s003 = 0;
+    for (int i = 0; i < nh; i++) {
+        if (hist[i].player != 0)
+            CHECK(false);
+        if (hist[i].session && !strcmp(hist[i].session, "HISTORY 001"))
+            s001++;
+        else if (hist[i].session && !strcmp(hist[i].session, "HISTORY 002"))
+            s002++;
+        else if (hist[i].session && !strcmp(hist[i].session, "HISTORY 003"))
+            s003++;
+    }
+    CHECK(nh == 5 && s001 == 2 && s002 == 2 && s003 == 1);
+    for (int i = 0; i < nh; i++)
+        free(hist[i].session);
     free(hist);
     bool tempo = false;
     for (int i = 0; i < lib.cfg.nb_player; i++)
         tempo |= !strcmp(lib.cfg.player[i].key, "tempo_range") && !strcmp(lib.cfg.player[i].value, "16");
     CHECK(tempo);
 
-    /* Synced: nothing left, plays not proposed twice, the export runs. */
+    /* Synced: nothing left, plays not proposed twice (the backfilled's
+     * neither, the marker now in the new form), the export runs. */
     CHECK_EQ(count_items(&lib, CB_SYNC_PLAY, &items, &nb), 0);
     CHECK_EQ(nb, 0);
     free(items);
     CHECK_EQ(cb_pull(&lib, stick, NULL, NULL), 0);
     CHECK_EQ(cb_library_history(&lib, &hist, &nh), 0);
-    CHECK_EQ(nh, 2);
+    CHECK_EQ(nh, 5);
+    for (int i = 0; i < nh; i++)
+        free(hist[i].session);
     free(hist);
     st = (Stages) { .quiet = true };
     CHECK_EQ(cb_export(&lib, stick, &opt, on_progress, &st), 0);

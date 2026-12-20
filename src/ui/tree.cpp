@@ -887,23 +887,55 @@ static void tree_nodes(UiState *ui)
 
     // The History: what was played — the decks' here and on the link
     // (--pro-link, straight on for 1.5 minutes, docs/LINK.md), the CDJ's
-    // plays read off the USB stick's exportLibrary.db at sync — and what
-    // was added to it by hand; kept in the library; a click shows it, the
-    // latest first.
+    // plays read off the stick at sync (the CDJ keeps one history per
+    // session; each session the library has shows as its own node, its
+    // plays in the order they were played) — and what was added to it by
+    // hand; kept in the library; a click on the node shows it, the latest
+    // first, on a session its plays.
     {
-        ImGuiTreeNodeFlags hf = ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen |
-                                ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding;
-        if (app->current_history)
+        int nb_sessions = cb_app_history_nb_sessions(app);
+        ImGuiTreeNodeFlags hf = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding;
+        if (nb_sessions == 0)
+            hf |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+        if (app->current_history && !app->current_history_session)
             hf |= ImGuiTreeNodeFlags_Selected;
-        ImGui::TreeNodeEx("##history", hf);
+        bool hopen = ImGui::TreeNodeEx("##history", hf);
         a = ImGui::GetItemRectMin();
         b = ImGui::GetItemRectMax();
-        if (ImGui::IsItemClicked() && !app->current_history) {
+        if (ImGui::IsItemClicked() && (!app->current_history || app->current_history_session)) {
             app->nb_selection = 0;
             cb_app_show_history(app);
         }
         node_label(ui, ImVec2(a.x + ImGui::GetTreeNodeToLabelSpacing() - PX(14), a.y), b, 6,
-                   "History", cb_app_history_count(app), app->current_history);
+                   "History", cb_app_history_count(app),
+                   app->current_history && !app->current_history_session);
+        if (hopen && nb_sessions > 0) {
+            for (int i = 0; i < nb_sessions; i++) {
+                const char *name = nullptr;
+                int count = 0;
+                if (!cb_app_history_session(app, i, &name, &count, nullptr, nullptr))
+                    continue;
+                char id[128];
+                snprintf(id, sizeof(id), "##history_session_%s", name);
+                ImGuiTreeNodeFlags sf = ImGuiTreeNodeFlags_Leaf |
+                                        ImGuiTreeNodeFlags_NoTreePushOnOpen |
+                                        ImGuiTreeNodeFlags_SpanAvailWidth |
+                                        ImGuiTreeNodeFlags_FramePadding;
+                bool ss = app->current_history && app->current_history_session &&
+                          !strcmp(app->current_history_session, name);
+                if (ss)
+                    sf |= ImGuiTreeNodeFlags_Selected;
+                ImGui::TreeNodeEx(id, sf);
+                ImVec2 sa = ImGui::GetItemRectMin(), sb = ImGui::GetItemRectMax();
+                if (ImGui::IsItemClicked() && !ss) {
+                    app->nb_selection = 0;
+                    cb_app_show_history_session(app, name);
+                }
+                node_label(ui, ImVec2(sa.x + ImGui::GetTreeNodeToLabelSpacing() - PX(14), sa.y),
+                           sb, 6, name, count, ss);
+            }
+            ImGui::TreePop();
+        }
     }
 
     ImGui::Dummy(ImVec2(0, PX(2)));

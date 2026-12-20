@@ -68,8 +68,11 @@ typedef struct CBApp {
     bool       current_tag_list;
     /* The History shown (cb_app_show_history): every play kept in the
      * library, a track as often as it was played, shown newest first;
-     * never set with another view. */
+     * never set with another view. NULL = every play; a name = the CDJ's
+     * session of that name, its plays in the order they were played
+     * (cb_app_show_history_session). Owned here. */
     bool       current_history;
+    char      *current_history_session;
     char       search[128];
     int        sort_column;         /* CBColumn index */
     bool       sort_descending;
@@ -375,12 +378,23 @@ CBLinkTagList *cb_app_tag_list(CBApp *app);
 void cb_app_show_tag_list(CBApp *app);
 /* The History (cb_library_history): what the decks played straight on
  * for 1.5 minutes (PRO DJ LINK), what was added to it by hand, and the
- * plays a sync pulled off a stick (the player 0 rows). The view shows
- * every play, a track as often as it was played, in the table's own
- * order backwards (the latest first, the numbers going down) until
- * another order is picked; leaving it puts that order back. The count
- * is of its plays. */
+ * plays a sync pulled off a stick (the player 0 rows, named the CDJ's
+ * history list they came off, one per session the stick carried). The
+ * view shows every play, a track as often as it was played, in the
+ * table's own order backwards (the latest first, the numbers going down)
+ * until another order is picked; leaving it puts that order back. The
+ * count is of its plays. */
 void cb_app_show_history(CBApp *app);
+/* The CDJ's sessions on the History (the lists a sync read off the
+ * stick), newest first: their names, the count of their plays that show,
+ * when the first and the last showed. 0 when the History has none. */
+int  cb_app_history_nb_sessions(CBApp *app);
+bool cb_app_history_session(CBApp *app, int i, const char **name, int *count,
+                            int64_t *started, int64_t *ended);
+/* One session's plays, in the order they were played (1 to the count,
+ * counting up) until another order is picked; the rest of the History's
+ * view. The session is remembered in the app (as the album is). */
+void cb_app_show_history_session(CBApp *app, const char *name);
 int  cb_app_history_count(CBApp *app);
 /* The History shown, row `row`'s play: its CBHistoryEntry.id and its set,
  * from 0 for the oldest. A set is the plays less than CB_APP_HISTORY_GAP

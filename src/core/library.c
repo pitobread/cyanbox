@@ -1649,7 +1649,8 @@ int cb_library_plays(CBLibrary *lib, CBPlay **out, int *nb)
     return 0;
 }
 
-int cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, int player)
+int cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, int player,
+                           const char *session)
 {
     if (cb_library_index_of(lib, t) < 0)
         return CB_ERROR(ENOENT);
@@ -1657,6 +1658,7 @@ int cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, 
     cb_db_bind_int(lib->db, st, 1, (int64_t)t->id);
     cb_db_bind_int(lib->db, st, 2, played_at);
     cb_db_bind_int(lib->db, st, 3, player);
+    cb_db_bind_text(lib->db, st, 4, session ? session : "");
     int ret = cb_db_done(lib->db, st, t->path);
     if (ret >= 0)
         cb_core_changed(lib, t->id);
@@ -1667,7 +1669,7 @@ int cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb)
 {
     *out = NULL;
     *nb = 0;
-    sqlite3_stmt *st = cb_db_prepare(lib->db, "SELECT id, track_id, played_at, player "
+    sqlite3_stmt *st = cb_db_prepare(lib->db, "SELECT id, track_id, played_at, player, session "
                                               "FROM deck_history ORDER BY played_at, id");
     if (!st)
         return CB_ERROR(EIO);
@@ -1675,19 +1677,26 @@ int cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb)
     cb_array_init(&a, sizeof(CBHistoryEntry));
     int ret;
     while ((ret = cb_db_row(lib->db, st, "reading the history")) > 0) {
+        const unsigned char *s = sqlite3_column_text(st, 4);
         CBHistoryEntry e = {
             .id        = sqlite3_column_int64(st, 0),
             .track_id  = (uint64_t)sqlite3_column_int64(st, 1),
             .played_at = sqlite3_column_int64(st, 2),
             .player    = sqlite3_column_int(st, 3),
+            /* The CDJ session the row came off, "" the decks' and the
+             * manual adds. */
+            .session   = cb_strdup(s ? (const char *)s : ""),
         };
-        if (!cb_array_push(&a, &e)) {
+        if (!e.session || !cb_array_push(&a, &e)) {
+            free(e.session);
             ret = CB_ERROR(ENOMEM);
             break;
         }
     }
     sqlite3_finalize(st);
     if (ret < 0) {
+        for (size_t i = 0; i < a.nb; i++)
+            free(((CBHistoryEntry *)a.data)[i].session);
         cb_array_free(&a);
         return ret;
     }

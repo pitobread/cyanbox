@@ -562,30 +562,44 @@ static void test_history(void)
     if (a && b) {
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 0);
         free(h);
-        CHECK(cb_library_history_add(&lib, a, 2000, 1) == 0);
-        CHECK(cb_library_history_add(&lib, b, 1000, 2) == 0);
-        CHECK(cb_library_history_add(&lib, a, 3000, 0) == 0);
+        CHECK(cb_library_history_add(&lib, a, 2000, 1, NULL) == 0);
+        CHECK(cb_library_history_add(&lib, b, 1000, 2, "Sat 28 Dec 22:41") == 0);
+        CHECK(cb_library_history_add(&lib, a, 3000, 0, "Sat 28 Dec 22:41") == 0);
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 3);
         CHECK(nb == 3 && h[0].track_id == b->id && h[0].played_at == 1000 && h[0].player == 2 &&
               h[1].track_id == a->id && h[1].player == 1 && h[2].track_id == a->id &&
               h[2].played_at == 3000 && h[2].player == 0);
+        CHECK(!strcmp(h[0].session, "Sat 28 Dec 22:41") && h[1].session[0] == 0 &&
+              !strcmp(h[2].session, "Sat 28 Dec 22:41"));
+        for (int i = 0; i < nb; i++)
+            free(h[i].session);
         free(h);
         uint64_t aid = a->id, bid = b->id;
         cb_library_close(&lib);
         CHECK(cb_library_open(&lib, dir) == 0);
+        /* The session comes back with the row. */
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 3);
+        CHECK(nb == 3 && h[0].session && !strcmp(h[0].session, "Sat 28 Dec 22:41") &&
+              h[1].session[0] == 0 && h[2].session &&
+              !strcmp(h[2].session, "Sat 28 Dec 22:41"));
         /* One play of a by its row, then the rest of a's. */
         int64_t first_a = nb == 3 ? h[1].id : 0;
+        for (int i = 0; i < nb; i++)
+            free(h[i].session);
         free(h);
         CHECK(cb_library_history_remove_entry(&lib, first_a) == 1);
         CHECK(cb_library_history_remove_entry(&lib, first_a) == 0);
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 2 && h[1].track_id == aid &&
               h[1].played_at == 3000);
+        for (int i = 0; i < nb; i++)
+            free(h[i].session);
         free(h);
-        CHECK(cb_library_history_add(&lib, cb_library_find_id(&lib, aid), 2000, 1) == 0);
+        CHECK(cb_library_history_add(&lib, cb_library_find_id(&lib, aid), 2000, 1, NULL) == 0);
         CHECK(cb_library_history_remove(&lib, aid) == 2);
         CHECK(cb_library_history_remove(&lib, aid) == 0);
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 1 && h[0].track_id == bid);
+        for (int i = 0; i < nb; i++)
+            free(h[i].session);
         free(h);
         CHECK(cb_library_remove(&lib, cb_library_find_id(&lib, bid)) == 0);
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 0);

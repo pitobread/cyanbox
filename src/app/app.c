@@ -143,6 +143,18 @@ typedef struct CoverTexture {
     int      refs;
 } CoverTexture;
 
+/* A CDJ's session on the History (history_tracks): the history list a sync
+ * read it off, its rows in the History's rows in the order they were played
+ * (the row's place and the play's id, the view's rows), when the first and
+ * the last of its rows showed. Newest session first (the tree's order). */
+typedef struct HistorySession {
+    char     *name;
+    int       nb_rows;
+    int      *rows;       /* places in the History's rows, as played */
+    int64_t  *entries;    /* those rows' CBHistoryEntry.id, as played */
+    int64_t   started, ended;
+} HistorySession;
+
 /* What a load of a track's stored waveforms found (waves_stale). */
 typedef struct WaveCheck {
     uint64_t track_id;
@@ -223,6 +235,8 @@ struct CBAppPriv {
     unsigned  history_generation;
     int64_t  *history_sets;
     int       nb_history_sets;
+    HistorySession *history_sessions;  /* the CDJ's sessions, newest first (history_tracks) */
+    int       nb_history_sessions;
     CBArray  albums;            /* CBAlbum, the names copies: the tree's list (cb_app_albums) */
     CBArray  album_artists;     /* CBAlbumArtist, the names copies (cb_app_album_artists) */
     CBArray  artist_spans;      /* ArtistSpan, one per album artist */
@@ -3237,9 +3251,21 @@ static int history_tracks(CBApp *app)
         free(set_of);
         return ret < 0 ? ret : CB_ERROR(ENOMEM);
     }
+    HistorySession *sessions = NULL;
+    int nb_sessions = 0;
     int nb_sets = 0, n = 0;
     for (int i = 0; i < nb; i++) {
-        if (!i || h[i].played_at - h[i - 1].played_at > CB_APP_HISTORY_GAP) {
+        /* A CDJ session's rows are their own block (the view's separators
+         * go between sessions and sets, not inside one); the rest, the
+         * decks' and the manual's, breaks on the gap as before. */
+        bool brk = !i;
+        if (i) {
+            if (h[i].session[0] || h[i - 1].session[0])
+                brk = strcmp(h[i].session, h[i - 1].session) != 0;
+            else
+                brk = h[i].played_at - h[i - 1].played_at > CB_APP_HISTORY_GAP;
+        }
+        if (brk) {
             sets[2 * nb_sets] = sets[2 * nb_sets + 1] = h[i].played_at;
             nb_sets++;
         }
@@ -3251,11 +3277,93 @@ static int history_tracks(CBApp *app)
             continue;
         ids[n] = h[i].track_id;
         entries[n] = h[i].id;
-        set_of[n++] = nb_sets - 1;
+        set_of[n] = nb_sets - 1;
+        /* The session the row is of (the tree's nodes and the view's
+         * filter); its rows join it in the order they were played, which
+         * the table's order already is (the play's id is the insertion
+         * order, and the table's is time then id). */
+        if (h[i].session[0]) {
+            int si = -1;
+            for (int m = 0; m < nb_sessions; m++)
+                if (!strcmp(sessions[m].name, h[i].session))
+                    si = m;
+            if (si < 0) {
+                HistorySession *ns = realloc(sessions, (size_t)(nb_sessions + 1) * sizeof(*ns));
+                if (!ns) {
+                    ret = CB_ERROR(ENOMEM);
+                    goto sessions_done;
+                }
+                sessions = ns;
+                char *nm = cb_strdup(h[i].session);
+                if (!nm) {
+                    ret = CB_ERROR(ENOMEM);
+                    goto sessions_done;
+                }
+                sessions[nb_sessions] =
+                    (HistorySession) { .name = nm, .started = h[i].played_at };
+                si = nb_sessions++;
+            }
+            HistorySession *ss = &sessions[si];
+            int *nrw = realloc(ss->rows, (size_t)(ss->nb_rows + 1) * sizeof(*nrw));
+            if (nrw) {
+                int64_t *ne = realloc(ss->entries, (size_t)(ss->nb_rows + 1) * sizeof(*ne));
+                if (!ne) {
+                    free(nrw);
+                    ret = CB_ERROR(ENOMEM);
+                    goto sessions_done;
+                }
+                nrw[ss->nb_rows] = n;
+                ne[ss->nb_rows] = h[i].id;
+                ss->rows = nrw;
+                ss->entries = ne;
+                ss->nb_rows++;
+            } else {
+                ret = CB_ERROR(ENOMEM);
+                goto sessions_done;
+            }
+            ss->started = CB_MIN(ss->started, h[i].played_at);
+            ss->ended = CB_MAX(ss->ended, end);
+        }
+        n++;
+    }
+sessions_done:
+    if (ret < 0) {
+        for (int m = 0; m < nb_sessions; m++) {
+            free(sessions[m].name);
+            free(sessions[m].rows);
+            free(sessions[m].entries);
+        }
+        free(sessions);
+        free(h);
+        free(ids);
+        free(entries);
+        free(set_of);
+        free(sets);
+        return ret;
     }
     for (int s = 0; s + 1 < nb_sets; s++)
         sets[2 * s + 1] = CB_MIN(sets[2 * s + 1], sets[2 * s + 2]);
+    /* Newest session first, a same end by name (the tree's order). */
+    for (int a = 0; a + 1 < nb_sessions; a++) {
+        for (int b = a + 1; b < nb_sessions; b++) {
+            int c = (sessions[a].ended > sessions[b].ended) -
+                    (sessions[a].ended < sessions[b].ended);
+            if (!c)
+                c = strcmp(sessions[a].name, sessions[b].name);
+            if (c < 0) {
+                HistorySession tmp = sessions[a];
+                sessions[a] = sessions[b];
+                sessions[b] = tmp;
+            }
+        }
+    }
     free(h);
+    for (int i = 0; i < priv->nb_history_sessions; i++) {
+        free(priv->history_sessions[i].name);
+        free(priv->history_sessions[i].rows);
+        free(priv->history_sessions[i].entries);
+    }
+    free(priv->history_sessions);
     free(priv->history);
     free(priv->history_entry);
     free(priv->history_set);
@@ -3266,8 +3374,50 @@ static int history_tracks(CBApp *app)
     priv->nb_history = n;
     priv->history_sets = sets;
     priv->nb_history_sets = nb_sets;
+    priv->history_sessions = sessions;
+    priv->nb_history_sessions = nb_sessions;
     priv->history_generation = lib->generation;
     return n;
+}
+
+int cb_app_history_nb_sessions(CBApp *app)
+{
+    return history_tracks(app) >= 0 ? app->priv->nb_history_sessions : 0;
+}
+
+bool cb_app_history_session(CBApp *app, int i, const char **name, int *count,
+                            int64_t *started, int64_t *ended)
+{
+    if (history_tracks(app) < 0 || i < 0 || i >= app->priv->nb_history_sessions)
+        return false;
+    const HistorySession *s = &app->priv->history_sessions[i];
+    if (name)
+        *name = s->name;
+    if (count)
+        *count = s->nb_rows;
+    if (started)
+        *started = s->started;
+    if (ended)
+        *ended = s->ended;
+    return true;
+}
+
+void cb_app_show_history_session(CBApp *app, const char *name)
+{
+    free(app->current_album);
+    app->current_album = NULL;
+    free(app->current_album_artist);
+    app->current_album_artist = NULL;
+    app->current_playlist = NULL;
+    app->current_tag_list = false;
+    app->current_history = true;
+    free(app->current_history_session);
+    app->current_history_session = cb_strdup(name);
+    /* The session's plays in the order they were played: the numbers
+     * count up, not down as the whole History does. */
+    app->sort_column = -1;
+    app->sort_descending = false;
+    cb_app_rebuild_rows(app);
 }
 
 bool cb_app_history_row(CBApp *app, int row, int64_t *entry, int *set)
@@ -3277,6 +3427,19 @@ bool cb_app_history_row(CBApp *app, int row, int64_t *entry, int *set)
         return false;
     /* `#` numbers the rows in the History's own order: the play's place. */
     uint32_t k = app->row_numbers[row] - 1;
+    if (app->current_history_session) {
+        const HistorySession *ss = NULL;
+        for (int i = 0; i < app->priv->nb_history_sessions; i++)
+            if (!strcmp(app->priv->history_sessions[i].name, app->current_history_session))
+                ss = &app->priv->history_sessions[i];
+        if (!ss || k >= (uint32_t)ss->nb_rows)
+            return false;
+        if (entry)
+            *entry = ss->entries[k];
+        if (set)
+            *set = app->priv->history_set[ss->rows[k]];
+        return true;
+    }
     if (k >= (uint32_t)app->priv->nb_history)
         return false;
     if (entry)
@@ -3307,6 +3470,8 @@ static void leave_history(CBApp *app)
     if (!app->current_history)
         return;
     app->current_history = false;
+    free(app->current_history_session);
+    app->current_history_session = NULL;
     if (app->sort_column < 0 && app->sort_descending)
         app->sort_descending = false;
 }
@@ -3371,7 +3536,20 @@ void cb_app_rebuild_rows(CBApp *app)
         free(v);
     } else if (!pl && app->current_history && history_tracks(app) >= 0) {
         const CBAppPriv *hp = app->priv;
-        if ((tag_ids = malloc((size_t)CB_MAX(hp->nb_history, 1) * sizeof(*tag_ids)))) {
+        if (app->current_history_session) {
+            /* One session's plays, in the order they were played; the
+             * session gone (its tracks all left the library): the rows,
+             * none. */
+            const HistorySession *ss = NULL;
+            for (int i = 0; i < hp->nb_history_sessions; i++)
+                if (!strcmp(hp->history_sessions[i].name, app->current_history_session))
+                    ss = &hp->history_sessions[i];
+            if (ss && (tag_ids = malloc((size_t)CB_MAX(ss->nb_rows, 1) * sizeof(*tag_ids)))) {
+                nb_tags = ss->nb_rows;
+                for (int i = 0; i < ss->nb_rows; i++)
+                    tag_ids[i] = hp->history[ss->rows[i]];
+            }
+        } else if ((tag_ids = malloc((size_t)CB_MAX(hp->nb_history, 1) * sizeof(*tag_ids)))) {
             nb_tags = hp->nb_history;
             memcpy(tag_ids, hp->history, (size_t)nb_tags * sizeof(*tag_ids));
         }
@@ -3809,11 +3987,14 @@ void cb_app_show_history(CBApp *app)
     app->current_album_artist = NULL;
     app->current_playlist = NULL;
     app->current_tag_list = false;
-    if (!app->current_history) {
-        app->current_history = true;
-        app->sort_column = -1;
-        app->sort_descending = true;
-    }
+    app->current_history = true;
+    /* The whole History is always the latest first, whatever the view it
+     * came off (a session's plays are the order they were played). */
+    app->sort_column = -1;
+    app->sort_descending = true;
+    /* The whole History, not one session's plays. */
+    free(app->current_history_session);
+    app->current_history_session = NULL;
     cb_app_rebuild_rows(app);
 }
 
@@ -4007,6 +4188,16 @@ void cb_app_destroy(CBApp *app)
     free(priv->history_entry);
     free(priv->history_set);
     free(priv->history_sets);
+    for (int i = 0; i < priv->nb_history_sessions; i++) {
+        free(priv->history_sessions[i].name);
+        free(priv->history_sessions[i].rows);
+        free(priv->history_sessions[i].entries);
+    }
+    free(priv->history_sessions);
+    priv->history_sessions = NULL;
+    priv->nb_history_sessions = 0;
+    free(app->current_history_session);
+    app->current_history_session = NULL;
     cb_array_free(&priv->albums);
     cb_array_free(&priv->album_artists);
     cb_array_free(&priv->artist_spans);

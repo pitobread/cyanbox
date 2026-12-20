@@ -21,10 +21,16 @@
  * colours) and the active loop from the .DAT's PCOB memory list; a file
  * without PCO2 is read from its PCOB lists.
  *
- * History lists carry no times. A play is recorded when it is applied, and
- * the library remembers per stick and list how many entries were applied
- * (setting "sync.history.<stick>.<list>" = "count:crc"), so a second pull
- * of the same stick adds nothing.
+ * History lists carry no times and no names the view can show; a play is
+ * recorded when it is applied, and the library remembers per stick and
+ * list how many entries were applied (setting
+ * "sync.history.<stick>.<list>" = "count:crc:h", the h the rows of
+ * deck_history the view reads were written, which a pull by a build
+ * without the CDJ's sessions on the History left out, so the first diff
+ * since then re-adds them, once, with the list's name), so a second pull
+ * of the same stick adds nothing. The rows carry the list's name (session):
+ * a CDJ keeps one history per session and the OneLibrary DB on the stick
+ * carries those lists, the History shows each as its own node.
  *
  * Everything on the stick is input another program wrote: paths read from
  * its databases must stay on the stick and name regular files, a damaged
@@ -1431,6 +1437,90 @@ static uint32_t history_crc(const HistList *h, int count)
     return crc;
 }
 
+/* A pull by a build before the CDJ's sessions got the History: it applied
+ * the list's entries to the play table and marked them off in the old form
+ * ("count:crc", no history mark) without the rows of deck_history the view
+ * reads. Re-add them, once, with the list's name, and stamp the marker so
+ * the next diff sees the history written. When it did apply them, the
+ * oldest play-table row among the entries' tracks, when the library has
+ * one. */
+static int history_backfill(CBLibrary *lib, const CBStickState *s)
+{
+    const struct CBStickPriv *p = s->priv;
+    CBHistoryEntry *he = NULL;
+    int nh = 0;
+    CBPlay *pl = NULL;
+    int np = 0;
+    int ret = cb_library_history(lib, &he, &nh);
+    if (ret >= 0)
+        ret = cb_library_plays(lib, &pl, &np);
+    if (ret < 0) {
+        for (int i = 0; i < nh; i++)
+            free(he[i].session);
+        free(he);
+        free(pl);
+        return ret;
+    }
+    for (int i = 0; i < p->nb_hist; i++) {
+        const HistList *h = &p->hist[i];
+        char key[48];
+        snprintf(key, sizeof(key), "sync.history.%.16s.%c%u", p->stick_key, h->source, h->id);
+        int count = 0, nf = 0;
+        unsigned crc = 0;
+        char mark = 0;
+        char *v = NULL;
+        if (cb_library_setting_get(lib, key, &v) >= 0 && v)
+            nf = sscanf(v, "%d:%x:%c", &count, &crc, &mark);
+        /* The old form, its prefix still on the stick. */
+        bool old = nf == 2 && count > 0 && count <= h->nb && history_crc(h, count) == crc;
+        if (!old) {
+            free(v);
+            continue;
+        }
+        int64_t stamp = 0;
+        for (int k = 0; k < count; k++)
+            for (int m = 0; m < np; m++)
+                if (pl[m].track_id == h->track_ids[k] && (!stamp || pl[m].played_at < stamp))
+                    stamp = pl[m].played_at;
+        if (!stamp)
+            stamp = cb_time_now();
+        for (int k = 0; k < count; k++) {
+            uint64_t id = h->track_ids[k];
+            /* A row this list already backfilled (a first pass that failed
+             * midway) is not taken again; the decks' rows and the other
+             * sessions' do not stand in for it. */
+            bool has = false;
+            for (int m = 0; m < nh && !has; m++)
+                has = he[m].track_id == id && he[m].player == 0 &&
+                      !strcmp(he[m].session, h->name);
+            if (has)
+                continue;
+            const CBTrack *t = cb_library_find_id(lib, id);
+            if (t) {
+                /* `he` was read before the adds: the cleanup's `nh` stays
+                 * the array's size. A list entry repeated in the list (the
+                 * track twice in the session) takes a row each, as the
+                 * pull does. */
+                (void)cb_library_history_add(lib, t, stamp, 0, h->name);
+            }
+        }
+        char *nv = cb_asprintf("%d:%08x:h", count, crc);
+        if (!nv || cb_library_setting_set(lib, key, nv) < 0) {
+            free(nv);
+            free(v);
+            ret = CB_ERROR(EIO);
+            break;
+        }
+        free(nv);
+        free(v);
+    }
+    for (int i = 0; i < nh; i++)
+        free(he[i].session);
+    free(he);
+    free(pl);
+    return ret;
+}
+
 static int play_items(const CBLibrary *lib, const CBStickState *s, CBArray *items)
 {
     const struct CBStickPriv *p = s->priv;
@@ -1462,8 +1552,12 @@ static int play_items(const CBLibrary *lib, const CBStickState *s, CBArray *item
                 .play_index = k,
                 .accepted   = true,
             };
+            snprintf(it.session, sizeof(it.session), "%s", h->name);
             snprintf(it.setting_key, sizeof(it.setting_key), "%s", key);
-            snprintf(it.setting_value, sizeof(it.setting_value), "%d:%08x", k + 1, history_crc(h, k + 1));
+            /* The :h: the apply wrote the row of deck_history the view
+             * reads, so the next diff's backfill sees no old form. */
+            snprintf(it.setting_value, sizeof(it.setting_value), "%d:%08x:h", k + 1,
+                     history_crc(h, k + 1));
             if (push_item(items, &it) < 0)
                 return CB_ERROR(ENOMEM);
         }
@@ -1564,12 +1658,16 @@ static int setting_items(const CBLibrary *lib, const CBStickState *s, CBArray *i
     return 0;
 }
 
-int cb_stick_diff(const CBLibrary *lib, const CBStickState *s, CBSyncItem **items, int *nb)
+int cb_stick_diff(CBLibrary *lib, const CBStickState *s, CBSyncItem **items, int *nb)
 {
     *items = NULL;
     *nb = 0;
     if (!s->priv)
         return CB_ERROR(EINVAL);
+
+    if (history_backfill(lib, s) < 0)
+        return CB_ERROR(EIO);
+
     CBArray a;
     cb_array_init(&a, sizeof(CBSyncItem));
     int ret = 0;
@@ -1671,9 +1769,10 @@ int cb_stick_apply(CBLibrary *lib, const CBSyncItem *items, int nb, cb_progress_
             ret = cb_library_record_play(lib, t);
             /* The History reads deck_history, where the decks' 1.5-minute
              * plays and the manual adds sit: the stick's plays join them
-             * as the player 0 rows, or the view would never show them. */
+             * as the player 0 rows, named the list they came off, or the
+             * view would never show them. */
             if (ret >= 0)
-                ret = cb_library_history_add(lib, t, cb_time_now(), 0);
+                ret = cb_library_history_add(lib, t, cb_time_now(), 0, it->session);
             if (ret >= 0 && it->setting_key[0])
                 ret = cb_library_setting_set(lib, it->setting_key, it->setting_value);
             applied += ret >= 0;

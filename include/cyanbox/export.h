@@ -193,7 +193,9 @@ int  cb_inspect(const char *stick, cb_report_cb line, void *opaque);
  *    by the track id cyanbox wrote);
  *  - the play history it appended (export.pdb history tables and, on
  *    OneLibrary players, exportLibrary.db), as plays with times where the
- *    player recorded them;
+ *    player recorded them, named the history list they came off (a CDJ
+ *    keeps one per session; the OneLibrary DB on the stick carries its
+ *    lists, each a session);
  *  - My Settings files it wrote (PIONEER/{MY,MY2,DJMMY,DEV}SETTING.DAT), as
  *    name/value pairs that differ from the library's settings.
  * cb_stick_read parses all of it; cb_stick_diff compares it with the library
@@ -217,6 +219,7 @@ typedef struct CBSyncItem {
     int       slot;           /* hot cue slot for the hot cue kinds */
     int64_t   played_at;      /* CB_SYNC_PLAY: epoch seconds, 0 when the player gave no time */
     int       play_index;     /* position in the history list */
+    char      session[64];    /* CB_SYNC_PLAY: the history list's name (history004) */
     char      setting_key[48];    /* CB_SYNC_SETTING: "player.quantize" ...; CB_SYNC_PLAY: the history marker apply records */
     char      setting_value[32];
     char      setting_old[32];
@@ -238,12 +241,17 @@ typedef struct CBStickState {
  * a stick (a mistyped mount point), never a stick with nothing to sync. */
 int  cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out);
 void cb_stick_state_free(CBStickState *s);
-int  cb_stick_diff(const CBLibrary *lib, const CBStickState *s, CBSyncItem **items, int *nb);
+/* The non-const library: a pull by a build without the CDJ's sessions on
+ * the History left its marker in the old form; the first diff since then
+ * re-adds those plays to the History, once, with the list's name, before
+ * proposing anything. */
+int  cb_stick_diff(CBLibrary *lib, const CBStickState *s, CBSyncItem **items, int *nb);
 /* Applies every item with accepted == true: cues into the tracks (saved),
  * plays into the play table and the History (the player 0 rows of
- * deck_history, so the History view shows them; a previous pull of the
- * same list is not proposed again, by its marker setting), settings into
- * lib->cfg (saved). Returns the number applied. */
+ * deck_history, named the list they came off, so the History shows them in
+ * their own session node; a previous pull of the same list is not proposed
+ * again, by its marker setting), settings into lib->cfg (saved). Returns
+ * the number applied. */
 int  cb_stick_apply(CBLibrary *lib, const CBSyncItem *items, int nb, cb_progress_cb cb, void *opaque);
 /* read + diff + apply everything. Returns the number applied. */
 int  cb_pull(CBLibrary *lib, const char *stick, cb_progress_cb cb, void *opaque);

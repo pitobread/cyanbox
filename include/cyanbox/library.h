@@ -229,16 +229,20 @@ typedef struct CBPlay { int64_t track_id, played_at; } CBPlay;
 int      cb_library_plays(CBLibrary *lib, CBPlay **out, int *nb);
 /* The History: a row for each track a deck on PRO DJ LINK played straight
  * on for 1.5 minutes (src/app/link.c), when it started, and for each one
- * added to it by hand, kept in the library. */
+ * added to it by hand, kept in the library. The CDJ's plays read off the
+ * stick at sync carry the history list they came off (session): the
+ * sessions shown apart, in their own node. */
 typedef struct CBHistoryEntry {
     int64_t  id;
     uint64_t track_id;
     int64_t  played_at;         /* epoch seconds */
     int      player;            /* the deck's number, 0 added by hand */
+    char    *session;           /* the CDJ's list name, "" the rest */
 } CBHistoryEntry;
-int      cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, int player);
+int      cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, int player,
+                                const char *session);
 /* Every row, oldest first (by played_at, then as added); the caller frees
- * the array. */
+ * each session and the array. */
 int      cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb);
 /* Every row of a track: how many there were. */
 int      cb_library_history_remove(CBLibrary *lib, uint64_t track_id);

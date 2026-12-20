@@ -171,7 +171,7 @@ static bool exists(const char *path)
     return lstat(path, &s) == 0;
 }
 
-static int count_kind(const CBLibrary *lib, const char *stick, enum CBSyncKind kind, int *total)
+static int count_kind(CBLibrary *lib, const char *stick, enum CBSyncKind kind, int *total)
 {
     CBStickState s;
     if (cb_stick_read(lib, stick, &s) < 0)
