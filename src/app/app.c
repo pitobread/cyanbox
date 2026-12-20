@@ -3288,8 +3288,7 @@ bool cb_app_history_row(CBApp *app, int row, int64_t *entry, int *set)
 
 bool cb_app_history_set_times(CBApp *app, int set, int64_t *started, int64_t *ended)
 {
-    if (!app->link_state.enabled || history_tracks(app) < 0 || set < 0 ||
-        set >= app->priv->nb_history_sets)
+    if (history_tracks(app) < 0 || set < 0 || set >= app->priv->nb_history_sets)
         return false;
     *started = app->priv->history_sets[2 * set];
     *ended = app->priv->history_sets[2 * set + 1];
@@ -3298,8 +3297,6 @@ bool cb_app_history_set_times(CBApp *app, int set, int64_t *started, int64_t *en
 
 int cb_app_history_count(CBApp *app)
 {
-    if (!app->link_state.enabled)
-        return 0;
     int n = history_tracks(app);
     return CB_MAX(n, 0);
 }

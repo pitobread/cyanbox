@@ -1669,6 +1669,11 @@ int cb_stick_apply(CBLibrary *lib, const CBSyncItem *items, int nb, cb_progress_
             break;
         case CB_SYNC_PLAY:
             ret = cb_library_record_play(lib, t);
+            /* The History reads deck_history, where the decks' 1.5-minute
+             * plays and the manual adds sit: the stick's plays join them
+             * as the player 0 rows, or the view would never show them. */
+            if (ret >= 0)
+                ret = cb_library_history_add(lib, t, cb_time_now(), 0);
             if (ret >= 0 && it->setting_key[0])
                 ret = cb_library_setting_set(lib, it->setting_key, it->setting_value);
             applied += ret >= 0;

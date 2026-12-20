@@ -864,7 +864,11 @@ int main(int argc, char **argv)
     CHECK(cb_library_history_add(&app.lib, a, 1000, 1) == 0 &&
           cb_library_history_add(&app.lib, b, 1600, 2) == 0 &&
           cb_library_history_add(&app.lib, a, 3000, 0) == 0, "adding to the history");
-    CHECK(cb_app_history_count(&app) == 3, "history count %d", cb_app_history_count(&app));
+    CHECK(cb_app_history_count(&app) == 3, "history count with --pro-link %d",
+          cb_app_history_count(&app));
+    app.link_state.enabled = false;
+    CHECK(cb_app_history_count(&app) == 3, "history count without --pro-link %d",
+          cb_app_history_count(&app));
     cb_app_show_history(&app);
     CHECK(app.current_history && !app.current_tag_list && !app.current_playlist &&
           app.sort_column < 0 && app.sort_descending, "the history's view and order");

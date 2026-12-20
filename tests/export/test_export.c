@@ -707,6 +707,17 @@ int main(void)
     CHECK(idx >= 0 && !strcmp(one->cues[idx].color, "blue"));
     CHECK(cb_track_memory_cue_at(one, 10.0, 0.02) >= 0);
     CHECK_EQ(track_named(&lib, "two.mp3")->play_count, two_plays + 1);
+    /* The stick's plays are on the app's History, as the player 0 rows
+     * (the view reads deck_history; the play table alone would not show
+     * them there). */
+    CBHistoryEntry *hist;
+    int nh;
+    CHECK_EQ(cb_library_history(&lib, &hist, &nh), 0);
+    CHECK(nh == 2 && hist[0].player == 0 && hist[1].player == 0 &&
+          hist[0].track_id != hist[1].track_id &&
+          (hist[0].track_id == track_named(&lib, "two.mp3")->id ||
+           hist[0].track_id == track_named(&lib, "one.flac")->id));
+    free(hist);
     bool tempo = false;
     for (int i = 0; i < lib.cfg.nb_player; i++)
         tempo |= !strcmp(lib.cfg.player[i].key, "tempo_range") && !strcmp(lib.cfg.player[i].value, "16");
@@ -717,6 +728,9 @@ int main(void)
     CHECK_EQ(nb, 0);
     free(items);
     CHECK_EQ(cb_pull(&lib, stick, NULL, NULL), 0);
+    CHECK_EQ(cb_library_history(&lib, &hist, &nh), 0);
+    CHECK_EQ(nh, 2);
+    free(hist);
     st = (Stages) { .quiet = true };
     CHECK_EQ(cb_export(&lib, stick, &opt, on_progress, &st), 0);
     /* Only three, whose cues the library changed, gets its analysis files

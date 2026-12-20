@@ -240,9 +240,10 @@ int  cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out);
 void cb_stick_state_free(CBStickState *s);
 int  cb_stick_diff(const CBLibrary *lib, const CBStickState *s, CBSyncItem **items, int *nb);
 /* Applies every item with accepted == true: cues into the tracks (saved),
- * plays into the history (deduplicated against existing plays of the same
- * track within a minute), settings into lib->cfg (saved). Returns the
- * number applied. */
+ * plays into the play table and the History (the player 0 rows of
+ * deck_history, so the History view shows them; a previous pull of the
+ * same list is not proposed again, by its marker setting), settings into
+ * lib->cfg (saved). Returns the number applied. */
 int  cb_stick_apply(CBLibrary *lib, const CBSyncItem *items, int nb, cb_progress_cb cb, void *opaque);
 /* read + diff + apply everything. Returns the number applied. */
 int  cb_pull(CBLibrary *lib, const char *stick, cb_progress_cb cb, void *opaque);
