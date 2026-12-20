@@ -331,11 +331,13 @@ order, viewed and played through as an album is), with `--pro-link`
 link, docs/LINK.md: the tracks collected with TAG TRACK on a deck or Add
 to Tag List here, in the order they were added, with their count; for
 as long as cyanbox runs, never saved; a click shows it, played through as
-a playlist; its context menu has Clear Tag List), and `History` (with
-`--pro-link`: what the players on the link played straight on for 1.5
-minutes, docs/LINK.md, and what was added to it by hand, kept in the
-library; every play, a track as often as it was played, with the count of
-its plays; a click shows it in its own order backwards, the latest first
+a playlist; its context menu has Clear Tag List), and `History` (what was
+played: the CDJ's and rekordbox's plays read off the USB stick's
+exportLibrary.db at sync, each offered as a Play item, the players on the
+link playing straight on for 1.5 minutes (`--pro-link`, docs/LINK.md), the
+decks' plays here, and what was added to it by hand; kept in the library;
+every play, a track as often as it was played, with the count of its
+plays; a click shows it in its own order backwards, the latest first
 and `#` counting down, until a header picks another order, which leaving
 it puts back. In its own order, either way round, a separator lower than
 a row stands between sets, where more than 15 minutes pass between two

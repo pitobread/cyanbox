@@ -469,8 +469,9 @@ static void track_menu(UiState *ui)
                 cb_link_tag_list_remove(tags, (uint32_t)id);
         }
     }
-    // The History (--pro-link only): added by hand as played now.
-    if (app->link_state.enabled) {
+    // The History: added by hand as played now, removed by its plays that
+    // show selected.
+    {
         if (ImGui::MenuItem("Add to History")) {
             int added = 0;
             for (uint64_t id : menu_tracks(ui, t)) {

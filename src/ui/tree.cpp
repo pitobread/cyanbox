@@ -885,10 +885,12 @@ static void tree_nodes(UiState *ui)
                    "Tag List", nb_tags, app->current_tag_list);
     }
 
-    // The History (--pro-link only): what the decks played straight on for
-    // 1.5 minutes and what was added to it by hand, kept in the library; a
-    // click shows it, the latest first.
-    if (app->link_state.enabled) {
+    // The History: what was played — the decks' here and on the link
+    // (--pro-link, straight on for 1.5 minutes, docs/LINK.md), the CDJ's
+    // plays read off the USB stick's exportLibrary.db at sync — and what
+    // was added to it by hand; kept in the library; a click shows it, the
+    // latest first.
+    {
         ImGuiTreeNodeFlags hf = ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen |
                                 ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_FramePadding;
         if (app->current_history)

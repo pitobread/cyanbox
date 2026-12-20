@@ -3806,8 +3806,6 @@ void cb_app_show_tag_list(CBApp *app)
 
 void cb_app_show_history(CBApp *app)
 {
-    if (!app->link_state.enabled)
-        return;
     free(app->current_album);
     app->current_album = NULL;
     free(app->current_album_artist);

@@ -66,9 +66,9 @@ typedef struct CBApp {
      * they were added, the players' and ours (--pro-link only); never set
      * with a playlist, an album or an album artist. */
     bool       current_tag_list;
-    /* The History shown (cb_app_show_history, --pro-link only): each
-     * track on it once, at its latest play, numbered from the oldest and
-     * shown newest first; never set with another view. */
+    /* The History shown (cb_app_show_history): every play kept in the
+     * library, a track as often as it was played, shown newest first;
+     * never set with another view. */
     bool       current_history;
     char       search[128];
     int        sort_column;         /* CBColumn index */

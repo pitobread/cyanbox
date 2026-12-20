@@ -849,15 +849,17 @@ int main(int argc, char **argv)
     }
     app.link_state.enabled = false;
 
-    /* The History: none without --pro-link; with it every play, a track as
-     * often as it was played, the latest first and numbered down (the
-     * table's own order backwards until another is picked); each row's
-     * play and its set, plays more than 15 minutes apart in sets of their
-     * own, a set ending as its last track did; one play taken off, then a
-     * track's at once; leaving it puts the order back. */
-    CHECK(cb_app_history_count(&app) == 0, "a history count without --pro-link");
+    /* The History: every play, a track as often as it was played, the
+     * latest first and numbered down (the table's own order backwards
+     * until another is picked); shown without --pro-link as well, where
+     * it holds the decks' plays and the stick's; each row's play and its
+     * set, plays more than 15 minutes apart in sets of their own, a set
+     * ending as its last track did; one play taken off, then a track's at
+     * once; leaving it puts the order back. */
+    CHECK(cb_app_history_count(&app) == 0, "the empty history count");
     cb_app_show_history(&app);
-    CHECK(!app.current_history, "the history shown without --pro-link");
+    CHECK(app.current_history && !app.current_tag_list && !app.current_playlist &&
+          app.nb_rows == 0, "the history shown without --pro-link, empty");
     app.link_state.enabled = true;
     CHECK(cb_library_history_add(&app.lib, a, 1000, 1) == 0 &&
           cb_library_history_add(&app.lib, b, 1600, 2) == 0 &&
