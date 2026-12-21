@@ -50,7 +50,7 @@ typedef struct CBWildchildConfig {
                                    over-threshold samples is a clipped peak */
     double saturation_drive;     /* 0.10: the tanh stage's drive, ~10 % */
     double limiter_lookahead_ms; /* 5.0 */
-    double limiter_release_ms;   /* 100.0: the gain-reduction release */
+    double limiter_release_ms;   /* 50.0: the gain-reduction release */
     int    limiter_oversampling; /* 4: the true-peak limiter's factor */
     double max_boost_db;         /* 12.0: the makeup gain's cap (a badly
                                    recorded track must not get its noise
@@ -115,8 +115,12 @@ typedef struct CBWildchildProcessReport {
     double  declip_peak_db;   /* the highest peak it let through (dBFS),
                                 -inf when it rebuilt nothing */
     double  saturation_gain_db;  /* the tanh stage's unity compensation */
-    double  makeup_gain_db;      /* what the effective loudness asked for,
-                                    capped by max_boost_db (dB) */
+    double  makeup_gain_db;      /* the static gain applied (dB): the
+                                    integrated's ask (the target minus the
+                                    integrated), the headroom's cap first
+                                    (the ceiling minus the measured true
+                                    peak), then max_boost_db; negative when
+                                    the track is brought down */
     double  lufs_target;         /* the preset's integrated target */
     double  limiter_ceiling_dbtp;
     double  min_gain_db;         /* the limiter's deepest reduction (<= 0) */

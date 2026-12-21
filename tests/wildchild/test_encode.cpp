@@ -16,6 +16,7 @@ extern "C" {
 #include "cyanbox/wildchild.h"
 }
 
+#include <algorithm>
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -112,9 +113,10 @@ static int write_wav(const char *path, int rate, int channels, const float *pcm,
  * decoded again. `in_frames` the tone's, `tol_frames` what the format's
  * timeline may add (0: the length is exact, 1152: the MP3's frame),
  * `want_rate` the rate the encoder keeps (the source's own).
- * The quiet tone's loudness is the input's plus its makeup (the
- * effective to the target, capped), the ceiling kept; the MP3 is
- * lossy, its loudness to a LU, its true peak to a dB. */
+ * The output's loudness is the input's plus the headroom-capped
+ * integrated makeup (the engine's own gain, mirrored here), the
+ * ceiling kept; the MP3 is lossy, its loudness to a LU, its true
+ * peak to a dB. */
 static void round_trip(const char *in_path, const char *out_path, int64_t in_frames,
                        int tol_frames, int want_rate)
 {
@@ -127,9 +129,12 @@ static void round_trip(const char *in_path, const char *out_path, int64_t in_fra
     CHECK(ret == 0, "analyse %s: %d", in_path, ret);
     if (ret < 0)
         return;
-    double makeup = cfg.target_lufs - in.lufs_effective;
-    if (makeup > cfg.max_boost_db)
-        makeup = cfg.max_boost_db;
+    /* The same headroom-capped integrated gain the engine applies:
+     * the ask (target minus integrated), capped by the headroom
+     * (ceiling minus the measured true peak), then by the boost cap. */
+    double makeup = cfg.target_lufs - in.lufs_integrated;
+    makeup = std::min(makeup, cfg.true_peak_dbtp - in.true_peak_db);
+    makeup = std::min(makeup, cfg.max_boost_db);
     double want = in.lufs_integrated + makeup;
 
     CBWildchildProcessReport r;

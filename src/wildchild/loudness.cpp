@@ -91,19 +91,33 @@ void WildchildAnalyzer::clipped_stats(const float *samples, int channels, int64_
     *max_run = 0;
     *at_or_over = 0;
     for (int c = 0; c < channels; c++) {
-        int64_t run = 0;
-        for (int64_t i = 0; i < frames; i++) {
-            if (std::fabs(samples[i * channels + c]) >= threshold) {
+        int64_t len = 0;
+        double lo = 0.0, hi = 0.0;
+        for (int64_t i = 0; i <= frames; i++) {
+            double v = (i < frames) ? std::fabs((double)samples[i * channels + c])
+                                    : 0.0; /* the end of the buffer ends the run */
+            if (v >= threshold) {
                 (*at_or_over)++;
-                if (++run >= min_run) {
-                    if (run == min_run)
-                        (*runs)++;
-                    if (run > *max_run)
-                        *max_run = run;
+                if (len == 0)
+                    lo = hi = v;
+                else {
+                    lo = std::min(lo, v);
+                    hi = std::max(hi, v);
                 }
-            } else {
-                run = 0;
+                len++;
+                continue;
             }
+            /* The run ended. A clip is a flat top (every sample at the
+             * clip level, dither of a few LSBs aside), while a sine
+             * peak's dome spans the threshold to the peak (about 0.011
+             * at full scale): the run must be flat to be a clip, or a
+             * full-scale tone would read as 800 clips. */
+            if (len >= min_run && hi - lo < 0.008) {
+                (*runs)++;
+                if (len > *max_run)
+                    *max_run = len;
+            }
+            len = 0;
         }
     }
 }
@@ -227,7 +241,7 @@ void cb_wildchild_config_default(CBWildchildConfig *cfg, int preset)
     cfg->declip_min_run = 3;
     cfg->saturation_drive = 0.10;
     cfg->limiter_lookahead_ms = 5.0;
-    cfg->limiter_release_ms = 100.0;
+    cfg->limiter_release_ms = 50.0;
     cfg->limiter_oversampling = 4;
     cfg->max_boost_db = 12.0;
     cfg->st_percentile = 95.0;

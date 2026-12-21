@@ -4,11 +4,15 @@
  * stages, in order: the de-clip rebuilds the flat-topped runs (a
  * parabolic bridge between the non-clipped neighbours, the peak
  * extrapolated from the run's edge and capped), the tanh warmth with its
- * unity compensation, the makeup gain (the effective loudness to the
- * target, capped), and a block lookahead true-peak limiter (one gain
- * decision per delay block, the 4x parabolic peak, a one-pole release, a
- * final clamp at the ceiling), so the output keeps its frame count and
- * alignment. Then the loudness of the result, re-measured. Nothing here
+ * unity compensation, one static gain for the whole buffer (the
+ * integrated loudness to the target, the headroom's cap first: a peak
+ * already near the ceiling leaves no room to boost, so the gain stops at
+ * the ceiling and the track lands short of the target instead of
+ * ducked), and a block lookahead true-peak limiter that only crosses
+ * what the gain let past the ceiling (one gain decision per delay block,
+ * the 4x parabolic peak, a one-pole release, a final clamp at the
+ * ceiling), so the output keeps its frame count and alignment.
+ * Then the loudness of the result, re-measured. Nothing here
  * touches a file; cb_wildchild_process is the C wrapper below. */
 
 #include "wildchild_internal.hpp"
@@ -48,6 +52,19 @@ void declip(float *s, int ch, int64_t frames, double thr, int min_run,
                 i++;
             int64_t b = i - 1, len = b - a + 1;
             if (len < min_run)
+                continue;
+            /* A clip is a flat top (the samples sit at the clip level,
+             * dither aside); a sine peak's dome spans threshold to peak
+             * (about 0.011 at full scale) and is not a clip. The same
+             * flatness test as the measurement, so the two agree on
+             * which runs exist. */
+            double lo = 2.0, hi = 0.0;
+            for (int64_t j = a; j <= b; j++) {
+                double v = std::fabs((double)s[j * ch + c]);
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
+            if (hi - lo >= 0.008)
                 continue;
 
             float L = (a > 0) ? s[(a - 1) * ch + c] : 0.0f;
@@ -101,26 +118,26 @@ double block_peak(const float *s, int ch, int64_t i0, int64_t i1)
     return peak;
 }
 
-/* The lookahead limiter, per block of `delay` frames: the gain for the
- * block is its 4x peak brought to the ceiling with a 12% safety margin
- * (the parabolic estimate under-reads a little, the margin covers it),
- * a one-pole release back to unity, and a final clamp at the ceiling.
- * The blocks are disjoint, so the in-place write never reads past it.
- * The margin and the clamp together keep the re-measured true peak at or
- * below the ceiling. */
+/* The lookahead limiter, per block of `delay` frames: only a block whose
+ * 4x peak actually crosses the ceiling is reduced (the ceiling over the
+ * peak, nothing below it touched), a one-pole release back to unity, and
+ * a final clamp at the ceiling (the brickwall, the parabolic estimate's
+ * under-read left for it). The blocks are disjoint, so the in-place write
+ * never reads past it. The headroom's cap upstream keeps the crossings
+ * rare; this is the safety net, and the clamp is the ceiling. */
 void limiter(float *s, int ch, int64_t frames, int delay, int rate, double ceiling,
              double release_s, double *min_gain, int64_t *hits)
 {
     double env[2] = {1.0, 1.0};
     double rel = 1.0 - std::exp(-((double)delay / (double)rate) / release_s);
-    *min_gain = 0.0;
+    *min_gain = 1.0;
     *hits = 0;
     for (int64_t b0 = 0; b0 < frames; b0 += delay) {
         int64_t b1 = std::min(frames, b0 + (int64_t)delay);
         double peak = block_peak(s, ch, b0, b1);
         bool hit = false;
         for (int c = 0; c < ch; c++) {
-            double target = (peak > 0.0) ? std::min(1.0, ceiling / (peak * 1.12)) : 1.0;
+            double target = (peak > ceiling) ? ceiling / peak : 1.0;
             env[c] = std::min(env[c], target); /* the attack, now */
             env[c] += (1.0 - env[c]) * rel;    /* the release, per block */
             *min_gain = std::min(*min_gain, env[c]);
@@ -176,14 +193,22 @@ int cb_wildchild_process(CBAudio *audio, const CBWildchildConfig *cfg,
             peak > 0.0 ? 20.0 * std::log10(peak) : -HUGE_VAL;
     }
 
-    /* 2. The warmth (unity-compensated tanh) and 3. the makeup gain,
-     * one pass: the effective loudness to the target, the cap on the
-     * boost only (a hot track is brought down, never up to the cap). */
+    /* 2. The warmth (unity-compensated tanh) and 3. the static gain,
+     * one pass: the integrated loudness to the target, the headroom's
+     * cap first (the ceiling minus the measured true peak: a hot master
+     * stops short of the target instead of ducked), then the boost's
+     * cap (a badly recorded track's noise floor is not raised with it).
+     * One constant for the whole buffer: the relative dynamics between
+     * the sections, untouched. */
     double drive = cfg->saturation_drive;
     double comp = (drive > 0.0) ? 1.0 / std::tanh(drive) : 1.0;
     double gain_db = 0.0;
-    if (stats && std::isfinite(stats->lufs_effective))
-        gain_db = std::min(cfg->max_boost_db, cfg->target_lufs - stats->lufs_effective);
+    if (stats && std::isfinite(stats->lufs_integrated) &&
+        std::isfinite(stats->true_peak_db)) {
+        gain_db = cfg->target_lufs - stats->lufs_integrated; /* the ask */
+        gain_db = std::min(gain_db, cfg->true_peak_dbtp - stats->true_peak_db);
+        gain_db = std::min(gain_db, cfg->max_boost_db);
+    }
     double gain = comp * std::pow(10.0, gain_db / 20.0);
     if (drive > 0.0)
         for (int64_t i = 0; i < frames * ch; i++)

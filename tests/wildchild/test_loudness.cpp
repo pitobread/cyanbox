@@ -239,7 +239,7 @@ static void test_presets(void)
         CHECK(c.declip_threshold_db == -0.1 && c.declip_min_run == 3,
               "declip %f %d", c.declip_threshold_db, c.declip_min_run);
         CHECK(c.saturation_drive == 0.10 && c.limiter_lookahead_ms == 5.0 &&
-                  c.limiter_release_ms == 100.0 && c.limiter_oversampling == 4 &&
+                  c.limiter_release_ms == 50.0 && c.limiter_oversampling == 4 &&
                   c.max_boost_db == 12.0,
               "stages %f %f %f %d %f", c.saturation_drive, c.limiter_lookahead_ms,
               c.limiter_release_ms, c.limiter_oversampling, c.max_boost_db);
