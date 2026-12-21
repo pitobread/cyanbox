@@ -125,7 +125,7 @@ const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS] = {
 
 /* --------------------------------------------------------------- schema */
 
-#define CB_DB_SCHEMA 3
+#define CB_DB_SCHEMA 4
 
 static const char schema[] =
     "CREATE TABLE track ("
