@@ -1538,7 +1538,12 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
                     continue;
                 }
             }
-            (void)cb_library_history_add(lib, t, stamp, 0, h->name);
+            /* The row the pull left out, added now: a failure leaves the
+             * marker unstamped, so the next diff retries the pass (the
+             * rows already renamed or added are not taken twice). */
+            ret = cb_library_history_add(lib, t, stamp, 0, h->name);
+            if (ret < 0)
+                break;
         }
         free(used);
         if (ret < 0) {
