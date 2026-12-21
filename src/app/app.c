@@ -1345,6 +1345,15 @@ static bool wildchild_tick(CBApp *app)
         free(m);
         changed = true;
     }
+    /* The end of the batch can be lost to an OOM on the worker's post
+     * (its malloc, or the mailbox's): the pool then reports the batch's
+     * thread gone while `running` still stands, and "Condition Tracks"
+     * would stay disabled until a restart. With the mailbox drained, a
+     * done pool is the end the owner never saw. */
+    if (app->wildchild.running && cb_pool_pending(priv->wildchild_pool) == 0) {
+        app->wildchild.running = false;
+        changed = true;
+    }
     return changed;
 }
 
