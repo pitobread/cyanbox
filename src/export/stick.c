@@ -27,8 +27,9 @@
  * "sync.history.<stick>.<list>" = "count:crc:h", the h the rows of
  * deck_history the view reads were written, which a pull by a build
  * without the CDJ's sessions on the History left out, so the first diff
- * since then re-adds them, once, with the list's name), so a second pull
- * of the same stick adds nothing. The rows carry the list's name (session):
+ * since then names them, once, with the list's name: the rows that pull
+ * left unnamed are renamed, the rest added), so a second pull of the
+ * same stick adds nothing. The rows carry the list's name (session):
  * a CDJ keeps one history per session and the OneLibrary DB on the stick
  * carries those lists, the History shows each as its own node.
  *
@@ -1439,11 +1440,12 @@ static uint32_t history_crc(const HistList *h, int count)
 
 /* A pull by a build before the CDJ's sessions got the History: it applied
  * the list's entries to the play table and marked them off in the old form
- * ("count:crc", no history mark) without the rows of deck_history the view
- * reads. Re-add them, once, with the list's name, and stamp the marker so
- * the next diff sees the history written. When it did apply them, the
- * oldest play-table row among the entries' tracks, when the library has
- * one. */
+ * ("count:crc", no history mark), with the rows of deck_history the view
+ * reads unnamed. Name them, once, with the list's name: the rows that pull
+ * left unnamed are renamed (the view would show the play twice, added
+ * beside), the rest added, the oldest play-table row among the entries'
+ * tracks, when the library has one. Stamp the marker so the next diff sees
+ * the history written. */
 static int history_backfill(CBLibrary *lib, const CBStickState *s)
 {
     const struct CBStickPriv *p = s->priv;
@@ -1484,25 +1486,64 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
                     stamp = pl[m].played_at;
         if (!stamp)
             stamp = cb_time_now();
+        /* A row consumed by this pass (renamed or added for it) is not
+         * taken again: a list entry repeated in the list (the track twice
+         * in the session) takes a row each, as the pull does. `he` was
+         * read before the adds, so the cleanup's `nh` stays the array's
+         * size. */
+        char *used = nh ? calloc((size_t)nh, 1) : NULL;
+        if (nh && !used) {
+            free(v);
+            ret = CB_ERROR(ENOMEM);
+            break;
+        }
         for (int k = 0; k < count; k++) {
             uint64_t id = h->track_ids[k];
             /* A row this list already backfilled (a first pass that failed
              * midway) is not taken again; the decks' rows and the other
              * sessions' do not stand in for it. */
             bool has = false;
-            for (int m = 0; m < nh && !has; m++)
-                has = he[m].track_id == id && he[m].player == 0 &&
-                      !strcmp(he[m].session, h->name);
+            int anon = -1;
+            for (int m = 0; m < nh && !has; m++) {
+                if (used[m] || he[m].track_id != id || he[m].player != 0)
+                    continue;
+                if (!strcmp(he[m].session, h->name))
+                    has = true;
+                else if (anon < 0 && !he[m].session[0])
+                    anon = m;
+            }
             if (has)
                 continue;
             const CBTrack *t = cb_library_find_id(lib, id);
-            if (t) {
-                /* `he` was read before the adds: the cleanup's `nh` stays
-                 * the array's size. A list entry repeated in the list (the
-                 * track twice in the session) takes a row each, as the
-                 * pull does. */
-                (void)cb_library_history_add(lib, t, stamp, 0, h->name);
+            if (!t)
+                continue;
+            /* The row a pull by a build before the sessions left for this
+             * entry: named the list, not added beside it (the view would
+             * show the play twice). */
+            if (anon >= 0) {
+                int r = cb_library_history_set_session(lib, he[anon].id, h->name);
+                if (r < 0) {
+                    ret = r;
+                    break;
+                }
+                if (r) {
+                    char *n = cb_strdup(h->name);
+                    if (!n) {
+                        ret = CB_ERROR(ENOMEM);
+                        break;
+                    }
+                    used[anon] = 1;
+                    free(he[anon].session);
+                    he[anon].session = n;
+                    continue;
+                }
             }
+            (void)cb_library_history_add(lib, t, stamp, 0, h->name);
+        }
+        free(used);
+        if (ret < 0) {
+            free(v);
+            break;
         }
         char *nv = cb_asprintf("%d:%08x:h", count, crc);
         if (!nv || cb_library_setting_set(lib, key, nv) < 0) {

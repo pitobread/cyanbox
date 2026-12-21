@@ -721,6 +721,10 @@ int main(void)
         snprintf(val, sizeof(val), "1:%08x", crc);
         CHECK_EQ(cb_library_setting_set(&lib, key, val), 0);
     }
+    /* The old build's apply wrote its row for HISTORY 003's play unnamed
+     * (a build before the sessions): the backfill renames it, and adds
+     * nothing beside it. */
+    CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "three.wav"), 1000, 0, NULL), 0);
     CHECK_EQ(count_items(&lib, CB_SYNC_HOT_CUE_SET, &items, &nb), 1);
     int plays = 0, added = 0, settings = 0;
     int n001 = 0, n002 = 0;
@@ -780,6 +784,7 @@ int main(void)
     int nh;
     CHECK_EQ(cb_library_history(&lib, &hist, &nh), 0);
     int s001 = 0, s002 = 0, s003 = 0;
+    int renamed = 0;
     for (int i = 0; i < nh; i++) {
         if (hist[i].player != 0)
             CHECK(false);
@@ -789,8 +794,14 @@ int main(void)
             s002++;
         else if (hist[i].session && !strcmp(hist[i].session, "HISTORY 003"))
             s003++;
+        /* The old build's unnamed row, renamed in place: its time kept, "
+         * not a row added beside it. */
+        if (hist[i].track_id == track_named(&lib, "three.wav")->id &&
+            hist[i].played_at == 1000 && hist[i].session &&
+            !strcmp(hist[i].session, "HISTORY 003"))
+            renamed++;
     }
-    CHECK(nh == 5 && s001 == 2 && s002 == 2 && s003 == 1);
+    CHECK(nh == 5 && s001 == 2 && s002 == 2 && s003 == 1 && renamed == 1);
     for (int i = 0; i < nh; i++)
         free(hist[i].session);
     free(hist);

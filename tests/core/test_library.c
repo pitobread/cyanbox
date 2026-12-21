@@ -582,6 +582,21 @@ static void test_history(void)
         CHECK(nb == 3 && h[0].session && !strcmp(h[0].session, "Sat 28 Dec 22:41") &&
               h[1].session[0] == 0 && h[2].session &&
               !strcmp(h[2].session, "Sat 28 Dec 22:41"));
+        /* A row's session, named only while unnamed: the row a pull by a
+         * build before the sessions left, renamed in place for the
+         * backfill (its time kept), a row already named or none untouched. */
+        int64_t anon_a = h[1].id, named_b = h[0].id;
+        for (int i = 0; i < nb; i++)
+            free(h[i].session);
+        free(h);
+        CHECK(cb_library_history_set_session(&lib, anon_a, "history004") == 1);
+        CHECK(cb_library_history_set_session(&lib, anon_a, "other") == 0);
+        CHECK(cb_library_history_set_session(&lib, named_b, "other") == 0);
+        CHECK(cb_library_history_set_session(&lib, 999999, "other") == 0);
+        CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 3);
+        CHECK(nb == 3 && h[1].id == anon_a && h[1].played_at == 2000 &&
+              h[1].session && !strcmp(h[1].session, "history004") &&
+              h[0].session && !strcmp(h[0].session, "Sat 28 Dec 22:41"));
         /* One play of a by its row, then the rest of a's. */
         int64_t first_a = nb == 3 ? h[1].id : 0;
         for (int i = 0; i < nb; i++)

@@ -248,6 +248,10 @@ int      cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb);
 int      cb_library_history_remove(CBLibrary *lib, uint64_t track_id);
 /* One row, by its CBHistoryEntry.id: 1, or 0 when there is none. */
 int      cb_library_history_remove_entry(CBLibrary *lib, int64_t id);
+/* One row, by its CBHistoryEntry.id: names the CDJ session the row came
+ * off, only while the row's is still "" (a pull by a build before the
+ * sessions): 1 renamed, 0 already named or none. */
+int      cb_library_history_set_session(CBLibrary *lib, int64_t id, const char *session);
 /* Moves a track to a new path (the file was moved by the user). */
 int      cb_library_relocate(CBLibrary *lib, CBTrack *t, const char *new_abs_path);
 /* The tracks changed since the last call (`*ids`, the caller's to free;

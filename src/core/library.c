@@ -1731,6 +1731,20 @@ int cb_library_history_remove_entry(CBLibrary *lib, int64_t id)
     return 1;
 }
 
+int cb_library_history_set_session(CBLibrary *lib, int64_t id, const char *session)
+{
+    sqlite3_stmt *st = cb_db_stmt(lib->db, CB_STMT_HISTORY_SESSION);
+    cb_db_bind_int(lib->db, st, 1, id);
+    cb_db_bind_text(lib->db, st, 2, session ? session : "");
+    int ret = cb_db_row(lib->db, st, "the history");
+    if (ret <= 0)
+        return ret;
+    uint64_t track_id = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_reset(st);
+    cb_core_changed(lib, track_id);
+    return 1;
+}
+
 int cb_library_relocate(CBLibrary *lib, CBTrack *t, const char *new_abs_path)
 {
     if (cb_library_index_of(lib, t) < 0 || !new_abs_path || new_abs_path[0] != '/')
