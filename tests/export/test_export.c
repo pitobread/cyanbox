@@ -128,6 +128,11 @@ static int read_stick(const char *path, uint8_t **b, size_t *n)
 
 /* The library's id, as the CRC-32 of the little-endian bytes the marker's
  * prefix is taken over (the diff's own). */
+/* A session name wider than the sync item carries (64): the backfill's
+ * rows take the apply's truncation of it, the session one. */
+static const char long_session_name[] =
+    "HISTORY 006 0123456789 0123456789 0123456789 0123456789 0123456789";
+
 static uint32_t test_crc32(uint32_t crc, const void *data, size_t size)
 {
     const uint8_t *p = data;
@@ -810,14 +815,115 @@ int main(void)
         tempo |= !strcmp(lib.cfg.player[i].key, "tempo_range") && !strcmp(lib.cfg.player[i].value, "16");
     CHECK(tempo);
 
+    /* The backfill's retry and its choice of row: HISTORY 004's track is
+     * in the session twice, a first pass renamed the first occurrence and
+     * failed (the marker still old, the second occurrence's row still the
+     * pull's, unnamed); HISTORY 005's track has a manual add at a time
+     * the play table carries no play and a pull's row on the play
+     * table's own time; HISTORY 006's name is wider than the sync item
+     * carries, so the backfill's row takes the apply's truncation. */
+    {
+        uint8_t *b, *plain;
+        size_t n, pn;
+        CHECK_EQ(read_stick("/PIONEER/rekordbox/exportLibrary.db", &b, &n), 0);
+        CHECK_EQ(cb_sqlcipher_decrypt(b, n, cb_onelibrary_passphrase, NULL, 0, &plain, &pn), 0);
+        free(b);
+        sqlite3 *db;
+        CHECK_EQ(cb_onelibrary_open_plain(plain, pn, &db), 0);
+        free(plain);
+        uint64_t id3 = track_named(&lib, "three.wav")->id;
+        uint64_t id2 = track_named(&lib, "two.mp3")->id;
+        uint64_t id4 = track_named(&lib, "four.m4a")->id;
+        char *sql = cb_asprintf("INSERT INTO history VALUES (4, 0, 'HISTORY 004', 0, 0);"
+                                "INSERT INTO history_content VALUES (4, %llu, 1), (4, %llu, 2);"
+                                "INSERT INTO history VALUES (5, 0, 'HISTORY 005', 0, 0);"
+                                "INSERT INTO history_content VALUES (5, %llu, 1);"
+                                "INSERT INTO history VALUES (6, 0, '%s', 0, 0);"
+                                "INSERT INTO history_content VALUES (6, %llu, 1);",
+                                (unsigned long long)id3, (unsigned long long)id3,
+                                (unsigned long long)id2, long_session_name, (unsigned long long)id4);
+        CHECK_EQ(sqlite3_exec(db, sql, NULL, NULL, NULL), SQLITE_OK);
+        free(sql);
+        sqlite3_int64 sz;
+        unsigned char *img = sqlite3_serialize(db, "main", &sz, 0);
+        sqlite3_close(db);
+        CHECK(img != NULL);
+        uint8_t *enc;
+        size_t en;
+        CHECK_EQ(cb_sqlcipher_encrypt(img, (size_t)sz, cb_onelibrary_passphrase, NULL, &enc, &en), 0);
+        sqlite3_free(img);
+        char *p = cb_stick_file(stick, "/PIONEER/rekordbox/exportLibrary.db");
+        CHECK_EQ(cb_file_write_atomic(p, enc, en), 0);
+        free(p);
+        free(enc);
+        /* HISTORY 004's rows, as the old build's pull left them, the
+         * first renamed by a backfill pass that failed on the second. */
+        CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "three.wav"), 2000, 0, "HISTORY 004"), 0);
+        CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "three.wav"), 2001, 0, NULL), 0);
+        /* HISTORY 005's rows: a manual add at a time no play was
+         * recorded, and the pull's row, the play table's own time. */
+        CBPlay *pl;
+        int np;
+        int64_t pull_at = 0;
+        CHECK_EQ(cb_library_plays(&lib, &pl, &np), 0);
+        for (int i = 0; i < np; i++)
+            if (pl[i].track_id == id2) {
+                pull_at = pl[i].played_at;
+                break;
+            }
+        free(pl);
+        CHECK(pull_at);
+        CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "two.mp3"), 500, 0, NULL), 0);
+        CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "two.mp3"), pull_at, 0, NULL), 0);
+        /* HISTORY 006's row, the pull's, unnamed. */
+        CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "four.m4a"), 3000, 0, NULL), 0);
+        char uuid[17], key[64], val[64];
+        uint8_t le[8];
+        CHECK_EQ(stick_uuid(uuid), 0);
+        cb_wr_le32(le, id3);
+        cb_wr_le32(le + 4, id3);
+        snprintf(key, sizeof(key), "sync.history.%s.o4", uuid);
+        snprintf(val, sizeof(val), "2:%08x", test_crc32(0, le, 8));
+        CHECK_EQ(cb_library_setting_set(&lib, key, val), 0);
+        cb_wr_le32(le, id2);
+        snprintf(key, sizeof(key), "sync.history.%s.o5", uuid);
+        snprintf(val, sizeof(val), "1:%08x", test_crc32(0, le, 4));
+        CHECK_EQ(cb_library_setting_set(&lib, key, val), 0);
+        cb_wr_le32(le, id4);
+        snprintf(key, sizeof(key), "sync.history.%s.o6", uuid);
+        snprintf(val, sizeof(val), "1:%08x", test_crc32(0, le, 4));
+        CHECK_EQ(cb_library_setting_set(&lib, key, val), 0);
+    }
+
     /* Synced: nothing left, plays not proposed twice (the backfilled's
-     * neither, the marker now in the new form), the export runs. */
+     * neither, the marker now in the new form), the backfill took the
+     * pull's rows (004's second occurrence, 005's on the play table's
+     * time, the manual add's kept), the export runs. */
     CHECK_EQ(count_items(&lib, CB_SYNC_PLAY, &items, &nb), 0);
     CHECK_EQ(nb, 0);
     free(items);
     CHECK_EQ(cb_pull(&lib, stick, NULL, NULL), 0);
     CHECK_EQ(cb_library_history(&lib, &hist, &nh), 0);
-    CHECK_EQ(nh, 5);
+    CHECK_EQ(nh, 10);
+    int s004 = 0, s005 = 0, unnamed = 0, long_ok = 0;
+    char expect[64];
+    memcpy(expect, long_session_name, sizeof(expect) - 1);
+    expect[sizeof(expect) - 1] = 0;
+    for (int i = 0; i < nh; i++) {
+        if (!strcmp(hist[i].session, "HISTORY 004"))
+            s004++;
+        else if (!strcmp(hist[i].session, "HISTORY 005"))
+            s005++;
+        else if (!hist[i].session[0])
+            unnamed++;
+        else if (hist[i].track_id == track_named(&lib, "four.m4a")->id &&
+                 hist[i].played_at == 3000 && !strcmp(hist[i].session, expect))
+            long_ok = 1;
+    }
+    CHECK_EQ(s004, 2);
+    CHECK_EQ(s005, 1);
+    CHECK_EQ(unnamed, 1);
+    CHECK(long_ok);
     for (int i = 0; i < nh; i++)
         free(hist[i].session);
     free(hist);

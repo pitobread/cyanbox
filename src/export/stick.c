@@ -1438,14 +1438,36 @@ static uint32_t history_crc(const HistList *h, int count)
     return crc;
 }
 
+/* The session name at the width the sync item carries (the apply's
+ * truncation): the backfill's rows match it, so a name that wide does
+ * not split one session into two. */
+static void session_name(char *out, const char *name)
+{
+    snprintf(out, sizeof(((CBSyncItem *)0)->session), "%s", name);
+}
+
+/* Whether the play table carries `id` at `at`, within a second: the
+ * pull's apply wrote its play-table row and its history row from two
+ * `now()` calls, a second boundary apart at the worst. */
+static bool play_at(const CBPlay *pl, int np, uint64_t id, int64_t at)
+{
+    for (int m = 0; m < np; m++)
+        if (pl[m].track_id == id && pl[m].played_at >= at - 1 && pl[m].played_at <= at + 1)
+            return true;
+    return false;
+}
+
 /* A pull by a build before the CDJ's sessions got the History: it applied
  * the list's entries to the play table and marked them off in the old form
  * ("count:crc", no history mark), with the rows of deck_history the view
  * reads unnamed. Name them, once, with the list's name: the rows that pull
  * left unnamed are renamed (the view would show the play twice, added
  * beside), the rest added, the oldest play-table row among the entries'
- * tracks, when the library has one. Stamp the marker so the next diff sees
- * the history written. */
+ * tracks, when the library has one. The rows a first pass that failed
+ * midway left stand, a repeated entry takes a row each as the pull did, a
+ * rename takes the row the pull's own time marks (a manual add at another
+ * time keeps its row), and a failure leaves the marker unstamped so the
+ * next diff retries without doubling. */
 static int history_backfill(CBLibrary *lib, const CBStickState *s)
 {
     const struct CBStickPriv *p = s->priv;
@@ -1479,6 +1501,9 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
             free(v);
             continue;
         }
+        /* The list's name at the width the apply's rows carry. */
+        char name[sizeof(((CBSyncItem *)0)->session)];
+        session_name(name, h->name);
         int64_t stamp = 0;
         for (int k = 0; k < count; k++)
             for (int m = 0; m < np; m++)
@@ -1486,53 +1511,56 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
                     stamp = pl[m].played_at;
         if (!stamp)
             stamp = cb_time_now();
-        /* A row consumed by this pass (renamed or added for it) is not
-         * taken again: a list entry repeated in the list (the track twice
-         * in the session) takes a row each, as the pull does. `he` was
-         * read before the adds, so the cleanup's `nh` stays the array's
-         * size. */
-        char *used = nh ? calloc((size_t)nh, 1) : NULL;
-        if (nh && !used) {
-            free(v);
-            ret = CB_ERROR(ENOMEM);
-            break;
-        }
         for (int k = 0; k < count; k++) {
             uint64_t id = h->track_ids[k];
-            /* A row this list already backfilled (a first pass that failed
-             * midway) is not taken again; the decks' rows and the other
-             * sessions' do not stand in for it. */
-            bool has = false;
+            /* The rows this list already backfilled stand for the entries
+             * in the order the pass took them, a previous pass's and this
+             * one's alike (a rename's row updated in `he`, an add's row
+             * not read yet, each a row of its own): a repeated entry (the
+             * track twice in the session) is covered only by its own
+             * rows, one each, and a retry of a pass that failed midway
+             * leaves no occurrence without its row. The decks' rows and
+             * the other sessions' do not stand in for it. */
+            int cov = 0, occ = 0;
+            for (int m = 0; m < nh; m++)
+                if (he[m].track_id == id && he[m].player == 0 &&
+                    he[m].session[0] && !strcmp(he[m].session, name))
+                    cov++;
+            for (int m = 0; m < k; m++)
+                if (h->track_ids[m] == id)
+                    occ++;
+            if (cov >= occ + 1)
+                continue;
+            /* The row a pull by a build before the sessions left for this
+             * entry: the one whose time sits on the play table's, the
+             * pull's own (its apply wrote both rows from the same moment);
+             * a manual add at another time keeps its row, the whole
+             * History's. The oldest such, as the view orders them. */
             int anon = -1;
-            for (int m = 0; m < nh && !has; m++) {
-                if (used[m] || he[m].track_id != id || he[m].player != 0)
+            for (int m = 0; m < nh; m++) {
+                if (he[m].track_id != id || he[m].player != 0 || he[m].session[0])
                     continue;
-                if (!strcmp(he[m].session, h->name))
-                    has = true;
-                else if (anon < 0 && !he[m].session[0])
+                if (anon < 0 ||
+                    (!play_at(pl, np, id, he[anon].played_at) && play_at(pl, np, id, he[m].played_at)))
                     anon = m;
             }
-            if (has)
-                continue;
             const CBTrack *t = cb_library_find_id(lib, id);
             if (!t)
                 continue;
-            /* The row a pull by a build before the sessions left for this
-             * entry: named the list, not added beside it (the view would
-             * show the play twice). */
+            /* Named the list, not added beside it (the view would show
+             * the play twice). */
             if (anon >= 0) {
-                int r = cb_library_history_set_session(lib, he[anon].id, h->name);
+                int r = cb_library_history_set_session(lib, he[anon].id, name);
                 if (r < 0) {
                     ret = r;
                     break;
                 }
                 if (r) {
-                    char *n = cb_strdup(h->name);
+                    char *n = cb_strdup(name);
                     if (!n) {
                         ret = CB_ERROR(ENOMEM);
                         break;
                     }
-                    used[anon] = 1;
                     free(he[anon].session);
                     he[anon].session = n;
                     continue;
@@ -1540,12 +1568,11 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
             }
             /* The row the pull left out, added now: a failure leaves the
              * marker unstamped, so the next diff retries the pass (the
-             * rows already renamed or added are not taken twice). */
-            ret = cb_library_history_add(lib, t, stamp, 0, h->name);
+             * rows already renamed or added stand, the cov above). */
+            ret = cb_library_history_add(lib, t, stamp, 0, name);
             if (ret < 0)
                 break;
         }
-        free(used);
         if (ret < 0) {
             free(v);
             break;
@@ -1598,7 +1625,7 @@ static int play_items(const CBLibrary *lib, const CBStickState *s, CBArray *item
                 .play_index = k,
                 .accepted   = true,
             };
-            snprintf(it.session, sizeof(it.session), "%s", h->name);
+            session_name(it.session, h->name);
             snprintf(it.setting_key, sizeof(it.setting_key), "%s", key);
             /* The :h: the apply wrote the row of deck_history the view
              * reads, so the next diff's backfill sees no old form. */
