@@ -1127,10 +1127,11 @@ static int cmd_add(Cli *cli, int argc, char **argv)
         if (t)
             push_unique(&tracks, t);
     }
-    /* Wildchild first (in place), so the analysis hears the processed
-     * files; a failure is already warned, and the import goes on. */
+    /* Wildchild's measure (read-only: the files stay as they are, the
+     * rows keep the loudness the export's gain will work from); a failure
+     * is already warned, and the import goes on. */
     for (size_t i = 0; i < tracks.nb; i++)
-        cb_app_wildchild_track(&cli->app, *(CBTrack **)cb_array_at(&tracks, i));
+        cb_app_wildchild_measure(&cli->app, *(CBTrack **)cb_array_at(&tracks, i));
     int failed = analyse_tracks(cli, tracks.data, (int)tracks.nb, CB_ANALYSE_ALL, false, false);
 
     cb_array_free(&tracks);

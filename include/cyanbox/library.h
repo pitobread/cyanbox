@@ -55,16 +55,24 @@ typedef struct CBConfig {
                                    is the user's, and starts empty */
 
     /* wildchild.* (cyanbox/wildchild.h) */
-    bool   wildchild_enabled;   /* process a track's file when it is imported;
-                                   default false */
-    int    wildchild_preset;    /* the preset by its name: 0 balanced (default),
-                                   1 festival, 2 big boost */
+    bool   wildchild_enabled;   /* measure a track's loudness when it is
+                                   imported (read-only: the file is never
+                                   touched); default false */
+    int    wildchild_preset;    /* the preset the Condition action bakes into
+                                   a track's file, by its name: 0 balanced
+                                   (default), 1 festival, 2 big boost */
 
     /* export.* */
     char   key_notation[8];     /* classic (default), camelot, open */
     bool   export_pdb, export_onelibrary;   /* both default true */
     int    export_format;       /* the stick's audio: 0 flac, 1 wav, 2 mp3
                                    (cyanbox/export.h CBStickFormat) */
+    bool   export_gain;         /* the Apply Gain on USB Export checkbox:
+                                   run the wildchild gain pass at the export
+                                   (the source files stay read-only); default
+                                   false: a straight copy/remux */
+    int    export_gain_preset;  /* its preset: 0 balanced (default), 1
+                                   festival, 2 big boost */
     char  *device_name;         /* NULL = stick's label */
     int    background_color;    /* the players' background for the stick's library:
                                    0 default, 1..8 pink..purple (cyanbox/colors.h) */

@@ -14,6 +14,7 @@
 #include "wildchild_internal.hpp"
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -238,6 +239,66 @@ extern "C" int cb_wildchild_process_file(const char *path, const char *out_path,
         free(tmp);
     } while (0);
 
+    cb_audio_free(&audio);
+    return err;
+}
+
+extern "C" int cb_wildchild_stage(const char *path, const char *staging_path,
+                                  const CBWildchildConfig *cfg,
+                                  CBWildchildStage *out)
+{
+    if (!path || !staging_path || !out)
+        return CB_ERROR(EINVAL);
+
+    memset(out, 0, sizeof *out);
+    struct stat st;
+    if (stat(path, &st) < 0)
+        return CB_ERROR(errno);
+    out->src_size = st.st_size;
+    out->src_mtime = (int64_t)st.st_mtime;
+
+    /* The source as the players hear it (native rate and channels, more
+     * than two mixed to stereo). */
+    CBAudio audio;
+    memset(&audio, 0, sizeof audio);
+    const int ret = cb_decode(path, 0, 0, &audio);
+    if (ret < 0)
+        return ret;
+
+    int err = 0;
+    char *tmp = nullptr;
+    do {
+        /* The chain: measure the input (the de-clip's evidence and the
+         * gain's ask), run it in place, and re-measure the result. */
+        CBWildchildLoudness stats;
+        memset(&stats, 0, sizeof stats);
+        err = cb_wildchild_loudness(&audio, cfg, &stats);
+        if (err < 0)
+            break;
+        CBWildchildProcessReport report;
+        memset(&report, 0, sizeof report);
+        err = cb_wildchild_process(&audio, cfg, &stats, &report);
+        if (err < 0)
+            break;
+
+        /* The chain's 16-bit WAV at the source's rate (the caller's
+         * encoder resamples to the player's timeline), whole and renamed
+         * to staging_path (atomic, as the file's own): the temp lives
+         * beside it, in staging_path's own directory - the export's
+         * staging area. */
+        err = wav_to_tmp(staging_path, &audio, &tmp);
+        if (err < 0)
+            break;
+
+        err = rename(tmp, staging_path) == 0 ? 0 : CB_ERROR(ENOSPC);
+        if (err < 0)
+            unlink(tmp);
+        out->in = stats;
+        out->chain = report;
+    } while (0);
+    if (tmp)
+        unlink(tmp);
+    free(tmp);
     cb_audio_free(&audio);
     return err;
 }

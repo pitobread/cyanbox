@@ -109,7 +109,8 @@ const char *const cb_track_file_cols[CB_TRACK_FILE_COLS] = {
     "sample_rate", "channels", "bit_rate", "bit_depth", "has_artwork",
     "file_title", "file_artist", "file_album", "file_album_artist", "file_genre",
     "file_label", "file_remixer", "file_composer", "file_original_artist", "file_comment",
-    "file_year", "file_track_number", "file_disc_number", "wc_preset"
+    "file_year", "file_track_number", "file_disc_number", "wc_preset",
+    "wc_lufs", "wc_peak"
 };
 
 const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS] = {
@@ -125,7 +126,7 @@ const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS] = {
 
 /* --------------------------------------------------------------- schema */
 
-#define CB_DB_SCHEMA 4
+#define CB_DB_SCHEMA 5
 
 static const char schema[] =
     "CREATE TABLE track ("
@@ -156,6 +157,8 @@ static const char schema[] =
     "  file_track_number    INTEGER NOT NULL DEFAULT 0,"
     "  file_disc_number     INTEGER NOT NULL DEFAULT 0,"
     "  wc_preset            TEXT,"
+    "  wc_lufs              REAL NOT NULL DEFAULT 0,"
+    "  wc_peak              REAL NOT NULL DEFAULT 0,"
     "  title                TEXT,"
     "  artist               TEXT,"
     "  album                TEXT,"
@@ -658,7 +661,8 @@ static int create(CBDb *db, int64_t version)
      * until the library is at this schema: v1 the bar 1 anchor (a constant
      * DEFAULT lives in the schema itself, so no table rewrite; existing
      * rows read 0), v2 the wildchild marker (NULL), v3 the CDJ session the
-     * History row came off ("": the decks' and the manual adds). */
+     * History row came off ("": the decks' and the manual adds), v4 the
+     * wildchild loudness stats (0/0: never measured). */
     char step[48];
     while (ret >= 0 && now < CB_DB_SCHEMA) {
         if (now == 1)
@@ -667,6 +671,11 @@ static int create(CBDb *db, int64_t version)
             ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN wc_preset TEXT");
         else if (now == 3)
             ret = cb_db_exec(db, "ALTER TABLE deck_history ADD COLUMN session TEXT NOT NULL DEFAULT ''");
+        else if (now == 4) {
+            ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN wc_lufs REAL NOT NULL DEFAULT 0");
+            if (ret >= 0)
+                ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN wc_peak REAL NOT NULL DEFAULT 0");
+        }
         else {
             cb_err("%s: at schema %lld, this build migrates up from 1, 2 and 3",
                    db->path, (long long)now);

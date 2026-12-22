@@ -90,9 +90,10 @@ if ffmpeg_prog.found()
         args: [ app_click_wav, meson.current_build_dir() / 'test-app', app_long_wav ],
         suite: 'app', env: app_test_env, timeout: 300, is_parallel: false)
 
-    # Wildchild at the import (M3, suite 'wildchild'): the hook and its
-    # skip paths over the application (no analysis runs: the hook's job
-    # is the file, the marker and the settings).
+    # Wildchild at the import (suite 'wildchild'): the read-only measure
+    # and its skip path over the application (no analysis runs: the
+    # hook's job is the loudness on the row, the file stays read-only),
+    # and the on-demand batch (M4) the Condition action runs.
     if ebur128_dep.found()
         test_wildchild_import = executable('test_wildchild_import',
             files('../../tests/app/test_wildchild_import.c', 'headless.c'),

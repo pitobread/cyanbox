@@ -426,15 +426,14 @@ static void analysis_settings(UiState *ui)
 
     ImGui::SeparatorText("Track conditioning");
     bool wce = cfg->wildchild_enabled;
-    if (ImGui::Checkbox("Process files on import", &wce)) {
+    if (ImGui::Checkbox("Measure loudness on import", &wce)) {
         cfg->wildchild_enabled = wce;
         changed = true;
     }
-    ImGui::SetItemTooltip("Re-encodes each imported file in place to the preset's loudness "
-                          "with its peak held CDJ-safe (and the clips rebuilt); the analysis "
-                          "runs on the result. A file that cannot be re-encoded is left as it "
-                          "is and the import goes on; processed files are not touched again.");
-    ImGui::BeginDisabled(!cfg->wildchild_enabled);
+    ImGui::SetItemTooltip("Reads each imported file and measures its loudness and true peak "
+                          "(EBU R128 integrated and the 4x true peak); the file is never "
+                          "modified. The numbers sit on the track's row and say what the "
+                          "export's Apply Gain will do with it.");
     static const char *const wc_presets[] = { "Balanced (-11 LUFS)", "Festival (-9 LUFS)",
                                               "Big Boost (-7.5 LUFS)" };
     int wc_preset = cfg->wildchild_preset;
@@ -450,7 +449,9 @@ static void analysis_settings(UiState *ui)
         }
         ImGui::EndCombo();
     }
-    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("The preset the Condition action (a track's context menu) bakes "
+                          "into a track's file, in place: re-encoded to the preset's loudness "
+                          "with its peak held CDJ-safe (and the clips rebuilt).");
 
     ImGui::SeparatorText("Beat analysis");
     int bt_batch = cfg->beatthis_batch;
@@ -1031,6 +1032,27 @@ static void export_dialog(UiState *ui)
         ui_tooltip("Every track is encoded as it is written, 16-bit at 44.1 kHz, from the very "
                    "audio the analysis was made of. WAV is for the CDJ-900 and the other players "
                    "that read no FLAC.");
+        {
+            static const char *const gain_presets[] = { "Balanced (-11 LUFS)", "Festival (-9 LUFS)",
+                                                        "Big Boost (-7.5 LUFS)" };
+            if (es.gain_preset < 0 || es.gain_preset >= (int)IM_ARRAYSIZE(gain_presets))
+                es.gain_preset = 0;
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Gain");
+            ImGui::SameLine();
+            ImGui::Checkbox("Apply Gain", &es.gain);
+            ui_tooltip("The Wildchild's gain pass, strictly at the export: each track is read "
+                       "as a read-only source, its loudness measured (EBU R128) and one constant "
+                       "gain toward the preset applied (the headroom's cap first), the limiter "
+                       "crosses only what the gain lets past the ceiling. The files in the "
+                       "library are never changed - a bad preset or a crash at the export can "
+                       "never corrupt them. Off: the stick gets the source's audio as it is.");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(PX(240));
+            ImGui::BeginDisabled(!es.gain);
+            ImGui::Combo("##gain_preset", &es.gain_preset, gain_presets, IM_ARRAYSIZE(gain_presets));
+            ImGui::EndDisabled();
+        }
         background_picker(ui);
         ImGui::TextDisabled("Files already on the stick are skipped. Tracks no longer exported\n"
                             "are deleted from the stick only after you confirm.");

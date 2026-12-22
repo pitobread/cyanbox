@@ -124,6 +124,7 @@ int  cb_stick_read_file(int root, const char *stick_path, uint8_t **data, size_t
 int  cb_stick_sync(const char *mount);
 /* Bytes the export of `plan` to `dest` needs free, the files counted in
  * whole clusters of `cluster` bytes. */
-int64_t cb_export_space_needed(const CBPlan *plan, const char *dest, int64_t cluster);
+int64_t cb_export_space_needed(const CBPlan *plan, const char *dest, int64_t cluster,
+                               const CBExportOptions *opt);
 
 #endif /* CYANBOX_EXPORT_PRIV_H */

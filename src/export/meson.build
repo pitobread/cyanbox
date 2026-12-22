@@ -1,4 +1,13 @@
-# export: the stick plan and writer, inspect, the sync (pull) of what players wrote.
+# export: the stick plan and writer, inspect, the sync (pull) of what players
+# wrote. The wildchild's gain pass (opt->gain, cyanbox/wildchild.h) compiles
+# in only with the feature's dependency (meson.options: wildchild); without
+# it the option is read as off (the source's audio as it is).
+cb_export_deps = [ cb_formats_dep, cb_audio_dep, cb_core_dep ]
+cb_export_c_args = []
+if ebur128_dep.found()
+    cb_export_deps += cb_wildchild_dep
+    cb_export_c_args += [ '-DCYANBOX_WILDCCHILD' ]
+endif
 cb_export_lib = static_library('cb_export',
     files(
         'export.c',
@@ -7,10 +16,10 @@ cb_export_lib = static_library('cb_export',
         'stick.c',
     ),
     include_directories: cb_inc,
-    dependencies: [ cb_formats_dep, cb_audio_dep, cb_core_dep ],
+    dependencies: cb_export_deps,
+    c_args: cb_export_c_args,
 )
-cb_export_dep = declare_dependency(link_with: cb_export_lib,
-                                   dependencies: [ cb_formats_dep, cb_audio_dep, cb_core_dep ])
+cb_export_dep = declare_dependency(link_with: cb_export_lib, dependencies: cb_export_deps)
 
 # The end-to-end test builds a small library (synthetic audio from the
 # ffmpeg CLI) and a stick under the build directory.

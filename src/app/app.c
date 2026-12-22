@@ -180,6 +180,8 @@ typedef struct ExportJob {
     int      nb_playlists;
     bool     whole_library, prune, ignore_unsynced, dry_run;
     int      format;
+    bool     gain;               /* the Apply Gain pass (cyanbox/export.h) */
+    int      gain_preset;
     CBMailbox *mb;
     CBCancel  *cancel;
     CBExportStats stats;        /* written by the export thread, read by the ticks */
@@ -1291,6 +1293,9 @@ static void wildchild_batch(void *arg)
 static int wildchild_mark(CBApp *app, CBTrack *t, int preset, double lufs, double peak)
 {
     snprintf(t->wc_preset, sizeof(t->wc_preset), "%s", cb_wildchild_preset_name(preset));
+    /* The file just changed under the measurements: they are stale (the
+     * refresh carries the zeros over and keeps the row honest). */
+    t->wc_lufs = t->wc_peak = 0;
     int ret = cb_library_refresh_track(&app->lib, t);
     if (ret < 0)
         return ret;
@@ -1357,38 +1362,45 @@ static bool wildchild_tick(CBApp *app)
     return changed;
 }
 
-/* The run itself of the import's hook: process `t` in place with
- * `preset` and mark the row (the marker rides the refresh; the id, the
- * grid, the cues and the playlists stay). 0 when the file is
- * Wildchild's, -ERR otherwise (the file is untouched, no marker). */
-static int wildchild_run(CBApp *app, CBTrack *t, int preset)
+/* The import's hook: the read-only half of Wildchild, the analyze of
+ * analyze/mutate. Measure `t`'s loudness and true peak and keep them on
+ * the row (the refresh carries them over; the id, the grid, the cues and
+ * the playlists stay). The file is never touched: the gain itself runs at
+ * the export (opt->gain), where the source is a read-only input and its
+ * measurement the ask's. -HUGE_VAL (a silent file) stores 0: unmeasured,
+ * and the export says so on its own. */
+static int wildchild_measure(CBApp *app, CBTrack *t)
 {
-    CBWildchildConfig wc;
-    cb_wildchild_config_default(&wc, preset);
-    CBWildchildProcessReport r = { 0 };
-    int ret = cb_wildchild_process_file(t->path, t->path, &wc, &r);
+    CBWildchildLoudness ls = { 0 };
+    int ret = cb_wildchild_analyse_file(t->path, NULL, &ls);
     if (ret < 0) {
         char name[128];
         cb_warn("wildchild: %s: %s", track_name(t, name, sizeof(name)), strerror(-ret));
         return ret;
     }
-    return wildchild_mark(app, t, preset, r.lufs_integrated, r.true_peak_db);
+    t->wc_lufs = isfinite(ls.lufs_integrated) ? ls.lufs_integrated : 0.0;
+    t->wc_peak = isfinite(ls.true_peak_db) ? ls.true_peak_db : 0.0;
+    if ((ret = cb_library_refresh_track(&app->lib, t)) < 0)
+        return ret;
+    char name[128];
+    cb_app_set_status(app, "Measured %s: %.1f LUFS, peak %.1f dBTP",
+                      track_name(t, name, sizeof(name)), t->wc_lufs, t->wc_peak);
+    return 0;
 }
 #endif
 
-int cb_app_wildchild_track(CBApp *app, CBTrack *t)
+int cb_app_wildchild_measure(CBApp *app, CBTrack *t)
 {
 #ifndef CYANBOX_WILDCHILD
     (void) app;
     (void) t;
-    return 0;  /* the feature is off: never processed */
+    return 0;  /* the feature is off: never measured */
 #else
     if (!t || t->missing)
         return CB_ERROR(ENOENT);
-    CBConfig *cfg = &app->lib.cfg;
-    if (!cfg->wildchild_enabled || t->wc_preset[0])
+    if (!app->lib.cfg.wildchild_enabled)
         return 0;
-    return wildchild_run(app, t, CB_CLAMP(cfg->wildchild_preset, 0, 2));
+    return wildchild_measure(app, t);
 #endif
 }
 
@@ -2312,10 +2324,10 @@ int cb_app_add_path(CBApp *app, const char *path)
         CBTrack *t = cb_library_find_id(&app->lib, *(uint64_t *)cb_array_at(&ctx.ids, i));
         if (!t)
             continue;
-        /* Wildchild first (in place), so the analysis hears the
-         * processed file; a failure is already warned, and the import
-         * goes on. */
-        cb_app_wildchild_track(app, t);
+        /* Wildchild's measure (read-only: the file stays as it is, the
+         * row keeps the loudness the export's gain will work from); a
+         * failure is already warned, and the import goes on. */
+        cb_app_wildchild_measure(app, t);
         if (queue_analysis(app, t, CB_ANALYSE_ALL, false, false) > 0)
             queued++;
     }
@@ -2583,6 +2595,8 @@ static void *export_main(void *arg)
         opt.prune = ej->prune;
         opt.ignore_unsynced = ej->ignore_unsynced;
         opt.format = ej->format;
+        opt.gain = ej->gain;
+        opt.gain_preset = ej->gain_preset;
         opt.dry_run = ej->dry_run;
         opt.stats = &ej->stats;
         ret = cb_export(ej->lib, ej->dest, &opt, export_progress, ej);
@@ -2689,6 +2703,8 @@ static void export_run(CBApp *app, bool dry_run)
     ej->prune = dry_run || es->prune;
     ej->ignore_unsynced = es->ignore_unsynced;
     ej->format = es->format;
+    ej->gain = es->gain;
+    ej->gain_preset = es->gain_preset;
     ej->dry_run = dry_run;
     ej->mb = priv->export_mb;
     ej->cancel = &priv->export_cancel;
@@ -4096,6 +4112,8 @@ int cb_app_create(CBApp *app, const char *library_root, const CBPlayerOptions *p
     }
     app->wave_palette = palette_of(cfg);
     app->export_state.format = cfg->export_format;
+    app->export_state.gain = cfg->export_gain;
+    app->export_state.gain_preset = cfg->export_gain_preset;
     app->sort_column = -1;
     app->rows_dirty = true;
 

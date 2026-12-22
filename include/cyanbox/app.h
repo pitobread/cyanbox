@@ -118,6 +118,10 @@ typedef struct CBApp {
         bool   prune;
         int    format;              /* the stick's audio (cyanbox/export.h CBStickFormat);
                                        starts as export.format */
+        bool   gain;                /* the Apply Gain checkbox (cyanbox/export.h);
+                                       starts as export.gain */
+        int    gain_preset;         /* its preset: 0 balanced, 1 festival, 2 big
+                                       boost; starts as export.gain_preset */
         bool   whole_library;       /* every track, not only those in playlists */
         bool   ignore_unsynced;     /* export although the stick has changes not synced back */
         bool   cancel;              /* set by the interface to stop the export */
@@ -227,15 +231,17 @@ unsigned cb_app_analysis_stale(const CBApp *app, const CBTrack *t);
  * asked; a locked grid never needs beats unless force, stale or not; a
  * missing file needs nothing (it cannot be read). Needs only app->lib. */
 unsigned cb_app_analysis_needed(const CBApp *app, const CBTrack *t, unsigned what, bool force);
-/* Wildchild at the import (cyanbox/wildchild.h, wildchild.* in the config):
- * when it is on, the track's file is processed in place with the config's
- * preset and its row is refreshed (the id, grid, cues and playlists stay;
- * the file's facts and the marker, wc_preset, are updated). Skipped (0) when
- * it is off or the track is already marked. A file that cannot be re-encoded
- * or that fails the chain is left byte for byte: warned, no marker (the
- * next import tries again), and the import goes on. 0 when it did it or
- * skipped, -ERR otherwise (the file is untouched). */
-int  cb_app_wildchild_track(CBApp *app, CBTrack *t);
+/* Wildchild's read-only half at the import (cyanbox/wildchild.h,
+ * wildchild.* in the config): when it is on, the track's loudness and
+ * true peak are measured (EBU R128 integrated and the 4x true peak) and
+ * kept on the row (the id, grid, cues and playlists stay; the file's
+ * facts and the measurements are refreshed). The file is never touched
+ * - the gain itself runs at the export (the Apply Gain checkbox, the
+ * gain's pass of cyanbox/export.h) - so the row tells the interface what
+ * the export will do. Skipped (0) when it is off. A file that cannot be
+ * read is left unmeasured (0/0) and warned, and the import goes on. 0
+ * when it did it or skipped, -ERR otherwise. */
+int  cb_app_wildchild_measure(CBApp *app, CBTrack *t);
 /* Conditioning on demand (the track's context menu): each listed track
  * is processed in place with the config's preset, whatever
  * wildchild.enabled says and whether the row is already marked

@@ -72,6 +72,8 @@ void cb_config_defaults(CBConfig *c)
         .key_notation      = "classic",
         .export_pdb        = true,
         .export_onelibrary = true,
+        .export_gain       = false,
+        .export_gain_preset = 0,
         .traffic_light     = "related3",
         .detail_bars       = 12,
         .phrase_bars       = 4,
@@ -320,6 +322,8 @@ static const struct {
     { "export.pdb",              K_BOOL },
     { "export.onelibrary",       K_BOOL },
     { "export.format",           K_FORMAT },
+    { "export.gain",             K_BOOL },
+    { "export.gain_preset",      K_WC_PRESET },
     { "export.device_name",      K_TEXT },
     { "export.background_color", K_BACKGROUND },
     { "audio.sink",              K_TEXT },
@@ -353,7 +357,8 @@ static bool *bool_field(CBConfig *c, const char *key)
            !strcmp(key, "import.comment")          ? &c->import_comment :
            !strcmp(key, "wildchild.enabled")       ? &c->wildchild_enabled :
            !strcmp(key, "ui.info_collapsed")       ? &c->info_collapsed :
-           !strcmp(key, "export.pdb")              ? &c->export_pdb : &c->export_onelibrary;
+           !strcmp(key, "export.pdb")              ? &c->export_pdb :
+           !strcmp(key, "export.gain")             ? &c->export_gain : &c->export_onelibrary;
 }
 
 #define STR_(x) #x
@@ -451,16 +456,21 @@ int cb_config_set(CBConfig *c, const char *key, const char *value)
             return CB_ERROR(EINVAL);
         c->export_format = def.export_format;
         return 0;
-    case K_WC_PRESET:
+    case K_WC_PRESET: {
+        /* wildchild.preset (the Condition action's) and export.gain_preset
+         * (the export's gain pass) share the preset's words. */
+        int *dst = !strcmp(key, "export.gain_preset") ? &c->export_gain_preset : &c->wildchild_preset;
+        int def_v = !strcmp(key, "export.gain_preset") ? def.export_gain_preset : def.wildchild_preset;
         for (int i = 0; !reset && i < (int)CB_ARRAY_ELEMS(wc_preset_names); i++)
             if (!strcmp(value, wc_preset_names[i])) {
-                c->wildchild_preset = i;
+                *dst = i;
                 return 0;
             }
         if (!reset)
             return CB_ERROR(EINVAL);
-        c->wildchild_preset = def.wildchild_preset;
+        *dst = def_v;
         return 0;
+    }
     case K_NOTATION:
         if (!reset && strcmp(value, "classic") && strcmp(value, "camelot") && strcmp(value, "open"))
             return CB_ERROR(EINVAL);
@@ -680,6 +690,9 @@ int cb_library_config_save(CBLibrary *lib)
         { "export.onelibrary",       c->export_onelibrary ? "true" : "false" },
         { "export.format",
           format_names[CB_CLAMP(c->export_format, 0, (int)CB_ARRAY_ELEMS(format_names) - 1)] },
+        { "export.gain",             c->export_gain ? "true" : "false" },
+        { "export.gain_preset",
+          wc_preset_names[CB_CLAMP(c->export_gain_preset, 0, (int)CB_ARRAY_ELEMS(wc_preset_names) - 1)] },
         { "export.device_name",      c->device_name },
         { "export.background_color",
           background_names[CB_CLAMP(c->background_color, 0, CB_TRACK_COLORS)] },

@@ -30,6 +30,7 @@
 #include "cyanbox/audio.h"
 #include "cyanbox/export.h"
 #include "cyanbox/colors.h"
+#include "cyanbox/wildchild.h"
 
 #include "src/export/export_priv.h"
 #include "src/formats/buf.h"
@@ -42,6 +43,7 @@ typedef struct Stages {
     int copy, skip, prune, check, rewrite, transcode;
     int anlz, art;              /* tracks and artworks with a file written (an item) */
     int anlz_steps;             /* tracks looked at */
+    int gain;                   /* the gain pass's report lines (one per track) */
     bool quiet;
 } Stages;
 
@@ -59,6 +61,8 @@ static bool on_progress(void *opaque, const char *stage, int done, int total, co
         s->rewrite++;
     else if (!strcmp(stage, "check"))
         s->check++;
+    else if (!strcmp(stage, "gain"))
+        s->gain++;
     else if (!strcmp(stage, "transcode") && item && total > 0)
         s->transcode++;
     else if (!strcmp(stage, "analysis files") && total > 0)
@@ -371,6 +375,71 @@ static void same_audio(const char *src, const char *made, double steps)
     cb_audio_free(&b);
 }
 
+/* The stick's file against the source's audio through the chain's own
+ * curve: the unity-compensated tanh (the hardcoded drive 0.1) times one
+ * constant gain (the fit's g). The chain's output is that constant over
+ * the whole buffer, reduced by the limiter only where a block's 4x peak
+ * let the ceiling past (a per-block gain at or under unity: the head-
+ * room's cap keeps the crossings a thin layer, a few percent at worst,
+ * never a duck), and 16-bit quantized. The fit's g is under the true
+ * constant by the reduction's mean, so a sample may sit a little above
+ * g's curve - the fit's own bias - and at most the limiter's layer
+ * under it. The ratio's spread over the buffer is the limiter's (a few
+ * percent): a per-section gain, the pumping the pass replaced, would
+ * spread it by the sections' difference. The ceiling's kept. */
+static void gain_fit(const char *src, const char *made)
+{
+    CBAudio a, b;
+    CHECK_EQ(cb_decode(made, 0, 0, &b), 0);
+    CHECK_EQ(cb_decode(src, 0, b.rate, &a), 0);
+    CHECK(a.channels == b.channels && a.rate == b.rate && llabs(a.nb_frames - b.nb_frames) <= 1);
+    /* The head and tail trimmed: the fit's window, the limiter's
+     * lookahead delay aside (the first frames' without their full block). */
+    const int64_t lo = 1024, n = (CB_MIN(a.nb_frames, b.nb_frames) - 2048) * a.channels;
+    const double comp = 1.0 / tanh(0.1);
+    double sxy = 0, sxx = 0, peak = 0;
+    for (int64_t i = lo; i < lo + n; i++) {
+        const double m = tanh(0.1 * (double)a.samples[i]) * comp;
+        sxy += m * (double)b.samples[i];
+        sxx += m * m;
+        peak = fmax(peak, fabs((double)b.samples[i]));
+    }
+    /* One constant over the whole buffer: above the identity (a pass-off
+     * export's fit lands under 1) and under the boost's cap (12 dB = 4.0,
+     * 16 the sanity's margin). */
+    const double g = sxy / sxx;
+    CHECK(g > 1.005 && g < 16.0);
+    int over = 0;
+    double worst = 0, rmin = 1e9, rmax = -1e9;
+    for (int64_t i = lo; i < lo + n; i++) {
+        const double m = tanh(0.1 * (double)a.samples[i]) * comp;
+        const double d = fabs((double)b.samples[i] - g * m) * 32768.0;
+        /* Two steps (the 16-bit dither) or the limiter's layer (a few
+         * percent, the headroom's cap's): the pass's own, nothing else.
+         * The fit's bias (the reduction's mean, under g) lifts the un-
+         * reduced samples a little above g's curve; the same percent
+         * covers it. */
+        const double tol = fmax(2.0, 0.15 * fabs(g * m) * 32768.0);
+        over += d > tol;
+        worst = fmax(worst, d);
+        const double bv = (double)b.samples[i];
+        if (fabs(bv) > 0.02 && fabs(g * m) > 0.02) {
+            const double r = bv / (g * m);
+            rmin = fmin(rmin, r);
+            rmax = fmax(rmax, r);
+        }
+    }
+    if (over || rmax / rmin > 1.1)
+        fprintf(stderr, "export: %s is off the chain's curve (g %+.2f dB, worst %.1f steps, %d over, spread %.4f)\n",
+                made, 20.0 * log10(g), worst, over, rmax / rmin);
+    CHECK(over == 0 && rmax / rmin <= 1.1);
+    /* The ceiling's kept (-1 dBTP = 0.891 for this test's presets; the
+     * sample peak is under the 4x true peak the ceiling bounds). */
+    CHECK(peak <= 0.90);
+    cb_audio_free(&a);
+    cb_audio_free(&b);
+}
+
 /* An MP3 on the stick against its source decoded at 44.1 kHz: lined up
  * (the difference is least at lag 0: LAME's delay was taken off what it
  * was fed), as close as 320 kbit/s gets, and of the frames its PVBR tag
@@ -545,6 +614,147 @@ static void test_formats(CBLibrary *lib)
         CHECK_EQ(cb_inspect(dir, on_line, NULL), 0);
         free(dir);
     }
+}
+
+/* The wildchild's gain pass, strictly inside the export (the ask that
+ * moved the DSP out of the import): the source decoded read-only, the
+ * chain in memory, the render staged whole in the temporary area before
+ * the stick's file is opened, and the encoder fed the render (the tags
+ * and cover still from the source). The source files stay byte for
+ * byte; every stick file is the source's audio through one constant gain
+ * (the loudness ask, capped by the headroom and the max boost), its peak
+ * under the preset's ceiling; and the pass is part of the file's identity:
+ * the same options copy nothing again, another preset or the pass off
+ * rebuilds the files (with the pass off, the audio back to the source's
+ * straight). A build without wildchild (no libebur128) refuses the option
+ * at the check (ENOTSUP) and the section skips. */
+static void test_gain(CBLibrary *lib)
+{
+    char *dir = cb_asprintf("%s/stick-gain", root);
+    sh("rm -rf '%s'", dir);
+    cb_mkdir_p(dir);
+
+    static const char *const files[5] = { "one.flac", "two.mp3", "three.wav", "four.m4a", "five.opus" };
+    static const double steps[5] = { 1.5, 1.5, 0, 1.5, 1.5 };   /* as test_formats */
+    CBTrack *tr[5];
+    uint8_t *snap[5] = { 0 };
+    size_t sn[5] = { 0 };
+    for (int i = 0; i < 5; i++) {
+        tr[i] = track_named(lib, files[i]);
+        CHECK(tr[i] && cb_file_read(tr[i]->path, &snap[i], &sn[i]) >= 0);
+    }
+
+    CBExportOptions opt;
+    cb_export_options_default(&opt);
+    opt.whole_library = true;
+    opt.format = CB_STICK_FLAC;
+    opt.gain = true;
+    opt.gain_preset = CB_WILD_PRESET_FESTIVAL;
+
+    Stages st = { .quiet = true };
+    const int r0 = cb_export(lib, dir, &opt, on_progress, &st);
+    if (r0 == CB_ERROR(ENOTSUP)) {
+        fprintf(stderr, "export: no wildchild in this build, skipping the gain's test\n");
+        for (int i = 0; i < 5; i++)
+            free(snap[i]);
+        free(dir);
+        return;
+    }
+    CHECK_EQ(r0, 0);
+    CHECK_EQ(st.copy, 5);
+    CHECK_EQ(st.gain, 5);                     /* every track's pass, on the build log */
+    CHECK_EQ(cb_inspect(dir, on_line, NULL), 0);
+
+    /* The source files, byte for byte what they were. */
+    for (int i = 0; i < 5; i++) {
+        uint8_t *after = NULL;
+        size_t an = 0;
+        CHECK_EQ(cb_file_read(tr[i]->path, &after, &an), 0);
+        CHECK(an == sn[i] && !memcmp(after, snap[i], an));
+        free(after);
+    }
+
+    /* The stick's files: the source's audio through one constant gain
+     * (the pdb's row names each file, as test_formats reads it). */
+    {
+        char *pdbp = cb_stick_file(dir, "/PIONEER/rekordbox/export.pdb");
+        uint8_t *b = NULL;
+        size_t n = 0;
+        CHECK(pdbp && cb_file_read(pdbp, &b, &n) >= 0);
+        CBPdbRawTrack *raw = NULL;
+        int nr = 0;
+        CHECK(b && cb_pdb_raw_tracks(b, n, &raw, &nr) >= 0);
+        CHECK_EQ(nr, 5);
+        for (int i = 0; i < 5; i++) {
+            for (int k = 0; k < nr; k++) {
+                if (raw[k].id != tr[i]->id)
+                    continue;
+                char *made = cb_stick_file(dir, raw[k].strings[CB_PDB_STR_FILE_PATH]);
+                CHECK(made && cb_str_ends(raw[k].strings[CB_PDB_STR_FILE_PATH], ".flac"));
+                gain_fit(tr[i]->path, made);
+                free(made);
+            }
+        }
+        cb_pdb_raw_tracks_free(raw, nr);
+        free(b);
+        free(pdbp);
+    }
+
+    /* Again with the same options: nothing copied, nothing re-run. */
+    st = (Stages) { .quiet = true };
+    CHECK_EQ(cb_export(lib, dir, &opt, on_progress, &st), 0);
+    CHECK_EQ(st.copy, 0);
+    CHECK_EQ(st.skip, 5);
+    CHECK_EQ(st.gain, 0);
+    CHECK_EQ(cb_inspect(dir, on_line, NULL), 0);
+
+    /* Another preset: the identity's, the files rebuilt. */
+    opt.gain_preset = CB_WILD_PRESET_BALANCED;
+    st = (Stages) { .quiet = true };
+    CHECK_EQ(cb_export(lib, dir, &opt, on_progress, &st), 0);
+    CHECK_EQ(st.copy, 5);
+    CHECK_EQ(st.gain, 5);
+    CHECK_EQ(cb_inspect(dir, on_line, NULL), 0);
+
+    /* The pass off: the source's audio straight, and the stick's files
+     * the source's as the plain export writes them (dither aside). */
+    opt.gain = false;
+    st = (Stages) { .quiet = true };
+    CHECK_EQ(cb_export(lib, dir, &opt, on_progress, &st), 0);
+    CHECK_EQ(st.copy, 5);
+    CHECK_EQ(st.gain, 0);
+    CHECK_EQ(cb_inspect(dir, on_line, NULL), 0);
+    {
+        char *pdbp = cb_stick_file(dir, "/PIONEER/rekordbox/export.pdb");
+        uint8_t *b = NULL;
+        size_t n = 0;
+        CHECK(pdbp && cb_file_read(pdbp, &b, &n) >= 0);
+        CBPdbRawTrack *raw = NULL;
+        int nr = 0;
+        CHECK(b && cb_pdb_raw_tracks(b, n, &raw, &nr) >= 0);
+        for (int i = 0; i < 5; i++)
+            for (int k = 0; k < nr; k++) {
+                if (raw[k].id != tr[i]->id)
+                    continue;
+                char *made = cb_stick_file(dir, raw[k].strings[CB_PDB_STR_FILE_PATH]);
+                CHECK(made);
+                same_audio(tr[i]->path, made, steps[i]);
+                free(made);
+            }
+        cb_pdb_raw_tracks_free(raw, nr);
+        free(b);
+        free(pdbp);
+    }
+    /* The sources, still whole. */
+    for (int i = 0; i < 5; i++) {
+        uint8_t *after = NULL;
+        size_t an = 0;
+        CHECK_EQ(cb_file_read(tr[i]->path, &after, &an), 0);
+        CHECK(an == sn[i] && !memcmp(after, snap[i], an));
+        free(after);
+        free(snap[i]);
+    }
+    free(dir);
 }
 
 /* What a player does at a gig: moves hot cue A by a second and makes it
@@ -959,6 +1169,7 @@ int main(void)
     CHECK_EQ(cb_inspect(stick, on_line, NULL), 0);
 
     test_formats(&lib);
+    test_gain(&lib);
 
     cb_library_close(&lib);
     if (!failures)

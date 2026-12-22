@@ -165,6 +165,34 @@ int cb_wildchild_process_file(const char *path, const char *out_path,
                               const CBWildchildConfig *cfg,
                               CBWildchildProcessReport *out_report);
 
+/* M3, the export's staging: the chain over a source file, the result
+ * written to staging_path as a plain 16-bit WAV (at the source's rate
+ * and channels; the caller's encoder takes the tags and cover from the
+ * source, as it would), and the source never written. The source is
+ * decoded as the players hear it (native
+ * rate and channels, more than two mixed to stereo), the chain runs in
+ * memory, and the processed audio is the staged file; the caller encodes
+ * it to the stick's format (cyanbox/audio.h cb_encode), so the gain pass
+ * is a lossless render before the encode, whatever the stick's format.
+ * Atomic as cb_wildchild_process_file, in staging_path's own directory
+ * (the temp files live beside it, so the directory is the export's
+ * staging area): a failure (a decode's, the chain's, the writer's)
+ * leaves staging_path exactly as it was and the source untouched.
+ * out->in is the source measured (the gain's ask comes from it),
+ * out->chain the chain's report (the applied gain, the ceiling kept, the
+ * output re-measured), out->src_size/src_mtime the source file's, for
+ * the export's manifest. cfg may be NULL (Balanced's defaults). */
+typedef struct CBWildchildStage {
+    CBWildchildLoudness      in;       /* the source, measured */
+    CBWildchildProcessReport chain;    /* what the chain did, and the
+                                          output re-measured */
+    int64_t                  src_size; /* the source file's (stat) */
+    int64_t                  src_mtime;
+} CBWildchildStage;
+
+int cb_wildchild_stage(const char *path, const char *staging_path,
+                       const CBWildchildConfig *cfg, CBWildchildStage *out);
+
 #ifdef __cplusplus
 }
 #endif

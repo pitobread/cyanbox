@@ -278,6 +278,8 @@ static void bind_file(CBDb *db, sqlite3_stmt *st, int p, const CBTrack *t, const
     for (int i = 0; i < NB_TAG_INT; i++)
         cb_db_bind_int(db, st, p++, *meta_int(&t->file_meta, i));
     cb_db_bind_text(db, st, p++, t->wc_preset);
+    cb_db_bind_double(db, st, p++, finite_or_zero(t->wc_lufs));
+    cb_db_bind_double(db, st, p++, finite_or_zero(t->wc_peak));
 }
 
 /* The model's colour probabilities as the ml_colors column holds them:
@@ -506,6 +508,8 @@ static int track_from_row(sqlite3_stmt *st, CBTrack **out)
     for (int i = 0; i < NB_TAG_INT; i++)
         *meta_int(&t->file_meta, i) = sqlite3_column_int(st, c++);
     column_copy(st, c++, t->wc_preset, sizeof(t->wc_preset));
+    t->wc_lufs = sqlite3_column_double(st, c++);
+    t->wc_peak = sqlite3_column_double(st, c++);
 
     if (!err)
         err = cb_meta_copy(&t->meta, &t->file_meta);
@@ -1530,9 +1534,13 @@ int cb_library_refresh_track(CBLibrary *lib, CBTrack *t)
      * or one imported while import.comment was on) stays. */
     if (!p.comment && (ret = cb_meta_set(&p.t->file_meta.comment, t->file_meta.comment)) < 0)
         goto end;
-    /* The wildchild marker is the row's, not the file's: the re-probe does
-     * not know it, so it is carried over. */
+    /* The wildchild marker and the measured loudness are the row's, not the
+     * file's: the re-probe does not know them, so they are carried over.
+     * (The caller zeros the measurements it wants gone: a file the
+     * Condition action just rewrote is not the one that was measured.) */
     snprintf(p.t->wc_preset, sizeof(p.t->wc_preset), "%s", t->wc_preset);
+    p.t->wc_lufs = t->wc_lufs;
+    p.t->wc_peak = t->wc_peak;
 
     ret = cb_db_begin(lib->db);
     if (ret < 0)

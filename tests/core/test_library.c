@@ -183,7 +183,7 @@ static void test_create_and_add(void)
 
     sqlite3_stmt *st;
     sqlite3_prepare_v2(lib.db->db, "PRAGMA user_version", -1, &st, NULL);
-    CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 4);
+    CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 5);
     sqlite3_finalize(st);
     /* Made with incremental auto_vacuum, which only takes before WAL. */
     sqlite3_prepare_v2(lib.db->db, "PRAGMA auto_vacuum", -1, &st, NULL);
@@ -1658,7 +1658,7 @@ static int pragma(const CBLibrary *lib, const char *sql)
     return v;
 }
 
-/* A new library is schema 4 with cyanbox's application id, 'CBOX'.
+/* A new library is schema 5 with cyanbox's application id, 'CBOX'.
  * Nothing older is converted: rxbox's library (application id 'RXBX',
  * schema 10) is no cyanbox library, and is refused untouched. */
 static void test_identity(void)
@@ -1667,7 +1667,7 @@ static void test_identity(void)
     char *db = path_in(dir, "library.db");
     CBLibrary lib;
     CHECK(cb_library_open(&lib, dir) == 0);
-    CHECK(pragma(&lib, "PRAGMA user_version") == 4);
+    CHECK(pragma(&lib, "PRAGMA user_version") == 5);
     CHECK(pragma(&lib, "PRAGMA application_id") == 0x43424F58);
     CHECK(pragma(&lib, "PRAGMA auto_vacuum") == 2);
     cb_library_close(&lib);
@@ -1701,11 +1701,13 @@ static void test_v1_migration(void)
     char *dir = test_dir("library-v1");
     char *db = path_in(dir, "library.db");
     CBLibrary lib;
-    CHECK(cb_library_open(&lib, dir) == 0);   /* a v3 library to degrade */
+    CHECK(cb_library_open(&lib, dir) == 0);   /* a v5 library to degrade */
     cb_library_close(&lib);
     sqlite3 *s;
     CHECK(sqlite3_open(db, &s) == SQLITE_OK);
     CHECK(sqlite3_exec(s, "ALTER TABLE deck_history DROP COLUMN session; "
+                          "ALTER TABLE track DROP COLUMN wc_lufs; "
+                          "ALTER TABLE track DROP COLUMN wc_peak; "
                           "ALTER TABLE track DROP COLUMN wc_preset; "
                           "ALTER TABLE track DROP COLUMN bar_one; "
                           "PRAGMA user_version = 1; "
@@ -1713,11 +1715,12 @@ static void test_v1_migration(void)
                        NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(s);
 
-    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v1 to v4 */
-    CHECK(pragma(&lib, "PRAGMA user_version") == 4);
+    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v1 to v5 */
+    CHECK(pragma(&lib, "PRAGMA user_version") == 5);
     CHECK(lib.nb_tracks == 1);
     CBTrack *t = cb_library_find_path(&lib, "/v1/old.wav");
     CHECK(t && t->grid.bar_one == 0.0);
+    CHECK(t && t->wc_lufs == 0.0 && t->wc_peak == 0.0);
     if (!t)
         return;
     cb_grid_add_section(&t->grid, 0.5, 120.0, 1);
@@ -1741,19 +1744,21 @@ static void test_v2_migration(void)
     char *dir = test_dir("library-v2");
     char *db = path_in(dir, "library.db");
     CBLibrary lib;
-    CHECK(cb_library_open(&lib, dir) == 0);   /* a v3 library to degrade */
+    CHECK(cb_library_open(&lib, dir) == 0);   /* a v5 library to degrade */
     cb_library_close(&lib);
     sqlite3 *s;
     CHECK(sqlite3_open(db, &s) == SQLITE_OK);
     CHECK(sqlite3_exec(s, "ALTER TABLE deck_history DROP COLUMN session; "
+                          "ALTER TABLE track DROP COLUMN wc_lufs; "
+                          "ALTER TABLE track DROP COLUMN wc_peak; "
                           "ALTER TABLE track DROP COLUMN wc_preset; "
                           "PRAGMA user_version = 2; "
                           "INSERT INTO track (path) VALUES ('/v2/old.wav')",
                        NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(s);
 
-    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v2 to v4 */
-    CHECK(pragma(&lib, "PRAGMA user_version") == 4);
+    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v2 to v5 */
+    CHECK(pragma(&lib, "PRAGMA user_version") == 5);
     CHECK(lib.nb_tracks == 1);
     CBTrack *t = cb_library_find_path(&lib, "/v2/old.wav");
     CHECK(t && !t->wc_preset[0]);
@@ -1772,7 +1777,7 @@ static void test_v3_migration(void)
     char *dir = test_dir("library-v3");
     char *db = path_in(dir, "library.db");
     CBLibrary lib;
-    CHECK(cb_library_open(&lib, dir) == 0);   /* a v4 library to degrade */
+    CHECK(cb_library_open(&lib, dir) == 0);   /* a v5 library to degrade */
     cb_library_close(&lib);
     sqlite3 *s;
     CHECK(sqlite3_open(db, &s) == SQLITE_OK);
@@ -1780,12 +1785,14 @@ static void test_v3_migration(void)
                           "INSERT INTO deck_history (track_id, played_at, player) "
                           "SELECT id, 1000, 1 FROM track WHERE path = '/v3/old.wav'; "
                           "ALTER TABLE deck_history DROP COLUMN session; "
+                          "ALTER TABLE track DROP COLUMN wc_lufs; "
+                          "ALTER TABLE track DROP COLUMN wc_peak; "
                           "PRAGMA user_version = 3;",
                        NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(s);
 
-    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v3 to v4 */
-    CHECK(pragma(&lib, "PRAGMA user_version") == 4);
+    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v3 to v5 */
+    CHECK(pragma(&lib, "PRAGMA user_version") == 5);
     CBHistoryEntry *h;
     int nh;
     CHECK(cb_library_history(&lib, &h, &nh) == 0 && nh == 1);

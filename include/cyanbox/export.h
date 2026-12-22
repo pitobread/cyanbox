@@ -92,6 +92,24 @@ typedef struct CBExportOptions {
     bool prune;                 /* delete files on the stick that are no longer exported */
     bool ignore_unsynced;       /* export even if the stick has changes not synced back */
     bool dry_run;               /* plan and check, report every copy/prune/rewrite, write nothing */
+    bool gain;                  /* the wildchild's gain pass at export (the
+                                    "Apply gain on USB export" toggle; the
+                                    cyanbox/wildchild.h feature, -ENOTSUP
+                                    without it): each encoded track is
+                                    decoded from the source (read-only,
+                                    never written), run through the chain
+                                    at gain_preset's target and ceiling,
+                                    and encoded to the export's staging
+                                    area before the stick write; a failure
+                                    (a bad preset, the limiter, a crash)
+                                    skips the track with its source file
+                                    untouched and no half-written
+                                    replacement. Off (default): a straight
+                                    copy or remux, the files as they are */
+    int  gain_preset;           /* gain's preset, cyanbox/wildchild.h
+                                    CBWildchildPreset (0 Balanced, 1
+                                    Festival, 2 Big Boost); only read when
+                                    gain is set */
     bool force_analysis;        /* re-analyse everything first */
     const char *device_name;    /* NULL: the config's, else the stick's label */
     CBExportStats *stats;       /* kept up to date while the export runs; may be NULL */
@@ -112,7 +130,20 @@ void cb_export_options_default(CBExportOptions *o);
  * A dry run reports, as "copy"/"skip"/"prune"/"rewrite" stages, what a real
  * run would do, so the interface can show the prune list and ask; one that
  * only the unsynced changes stop reports all of it too, then returns
- * -EBUSY as a real run would. */
+ * -EBUSY as a real run would.
+ *
+ * opt->gain (the cyanbox/wildchild.h feature): the gain pass runs strictly
+ * inside the export. Each encoded track is decoded from the source
+ * (read-only, never written), run through the chain at the preset's target
+ * and ceiling (opt->gain_preset), and encoded to a staging directory of its
+ * own before the stick write; the stick receives the staged file, and a
+ * failure skips the track with its source untouched and no half-written
+ * replacement. The plan records the pass in the file's identity (the
+ * learned files, the stick's), so a stick built with gain is rebuilt when
+ * the gain turns off or the preset changes, and vice versa. The pass
+ * reports each track as a "gain" stage line (the track, the applied gain,
+ * the cap that held it, the output's loudness) for the build log; a dry run
+ * says what it would do without applying it. */
 int  cb_export(CBLibrary *lib, const char *dest, const CBExportOptions *opt,
                cb_progress_cb cb, void *opaque);
 

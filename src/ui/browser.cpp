@@ -1501,6 +1501,11 @@ void ui_info_panel(UiState *ui, ImVec2 size)
         fact("Bit rate", buf);
     }
     fact("Duration", ui_fmt_time(t->duration, buf, sizeof(buf), true));
+    if (t->wc_lufs != 0.0 || t->wc_peak != 0.0) {
+        /* The import's measure (read-only): what the export's Apply Gain will work from. */
+        snprintf(buf, sizeof(buf), "%.1f LUFS, peak %.1f dBTP", t->wc_lufs, t->wc_peak);
+        fact("Loudness", buf);
+    }
     if (cb_track_analysed(t) && cb_grid_dynamic(&t->grid)) {
         int nm = 0;
         for (int i = 0; i < t->grid.nb_sections; i++)

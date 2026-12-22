@@ -1,23 +1,24 @@
 /* Copyright © 2026, Lynne. BSD-2-Clause, see LICENSE.md. */
 
-/* Wildchild at the import (M3) and on demand (M4): cb_app_wildchild_track
- * and its skip paths, and cb_app_wildchild_tracks (the track's context
- * menu), over the application without a window, on the null audio backend:
- *  - off (the default): a skip (0), the file byte for byte, no marker;
- *  - on: the file re-encoded in place (the bytes change) and the row
- *    marked with the preset's name; the second run a skip, the file
- *    byte for byte - at 44.1 kHz in a WAV and at 48 kHz in a FLAC (the
- *    source's rate kept, M4);
- *  - a file the encoder will not take (a 32 kHz FLAC): a failure
- *    (-ENOTSUP), the file byte for byte, no marker, the import goes on;
+/* Wildchild at the import (the read-only measure) and on demand (M4):
+ * cb_app_wildchild_measure and its skip path, and cb_app_wildchild_tracks
+ * (the track's context menu), over the application without a window, on
+ * the null audio backend:
+ *  - off (the default): a skip (0), the file byte for byte, unmeasured,
+ *    no marker;
+ *  - on: the file read and its loudness measured (the EBU R128 integrated
+ *    and the 4x true peak, kept on the row) - the file byte for byte
+ *    (the measure is read-only: the gain runs at the export), no marker
+ *    (the marker is the Condition action's); a 48 kHz FLAC measures the
+ *    same way, and a 32 kHz FLAC measures too (no encoder in the way);
  *  - the settings (wildchild.enabled, wildchild.preset) survive a save
  *    and a reopen through the setting table;
  *  - on demand (M4): the batch with the config's preset, whatever the
  *    import's switch says - a track never processed is taken, a marked
- *    one runs again and takes the preset's name (a 48 kHz one among them),
- *    a file the encoder will not take is refused (byte for byte, no
- *    marker) and the batch goes on; off the UI thread, one batch at a
- *    time (-EBUSY), the results applied as the ticks come.
+ *    one runs again and takes the preset's name, a file the encoder will
+ *    not take (a 32 kHz FLAC) is refused (byte for byte, no marker) and
+ *    the batch goes on; off the UI thread, one batch at a time (-EBUSY),
+ *    the results applied as the ticks come.
  *
  * Usage: test_wildchild_import WAV FLAC48 FLAC32 SCRATCH_DIR */
 
@@ -79,6 +80,15 @@ static uint64_t hash_file(const char *path)
         h = h * 31 + data[i];
     free(data);
     return h;
+}
+
+/* The measure of a non-silent file: the row keeps a real loudness (never
+ * the 0 of the unmeasured) and a true peak at or below 0 dBTP. */
+static void check_measured(const char *what, const CBTrack *t)
+{
+    CHECK(t && t->wc_lufs != 0.0, "%s: the loudness (%f)", what, t ? t->wc_lufs : 0.0);
+    CHECK(t && t->wc_peak <= 0.0, "%s: the peak (%f)", what, t ? t->wc_peak : 0.0);
+    CHECK(t && t->wc_preset[0] == 0, "%s: a marker (%s)", what, t ? t->wc_preset : "?");
 }
 
 int main(int argc, char **argv)
@@ -144,60 +154,58 @@ int main(int argc, char **argv)
     if (ret < 0)
         return 1;
 
-    /* Off (the default): a skip, the file byte for byte, no marker. */
+    /* Off (the default): a skip, the file byte for byte, unmeasured, no
+     * marker. */
     int err = 0;
     uint64_t h = hash_file(t_off);
     CBTrack *off = cb_library_add_file(&app.lib, t_off, &err);
     CHECK(off, "add off: %s", err ? strerror(err) : "?");
-    CHECK(cb_app_wildchild_track(&app, off) == 0, "off: the hook");
+    CHECK(cb_app_wildchild_measure(&app, off) == 0, "off: the hook");
     CHECK(hash_file(t_off) == h, "off: the file moved");
     CHECK(off && off->wc_preset[0] == 0, "off: a marker");
+    CHECK(off && off->wc_lufs == 0.0 && off->wc_peak == 0.0, "off: measured");
 
-    /* On: re-encoded in place, the row marked; the second run a skip. */
+    /* On: the read-only measure - the file byte for byte, the row keeps
+     * the loudness (the 0/0 of the unmeasured gone), no marker. */
     app.lib.cfg.wildchild_enabled = true;
     app.lib.cfg.wildchild_preset = CB_WILD_PRESET_BALANCED;
     CBTrack *on = cb_library_add_file(&app.lib, t_on, &err);
     CHECK(on, "add on: %s", err ? strerror(err) : "?");
     h = hash_file(t_on);
-    CHECK(cb_app_wildchild_track(&app, on) == 0, "on: the hook");
-    CHECK(hash_file(t_on) != h, "on: the file stayed");
-    CHECK(on && !strcmp(on->wc_preset, "balanced"), "on: the marker (%s)",
-          on ? on->wc_preset : "?");
-    h = hash_file(t_on);
-    CHECK(cb_app_wildchild_track(&app, on) == 0, "on: the second run");
-    CHECK(hash_file(t_on) == h, "on: the second run touched the file");
+    CHECK(cb_app_wildchild_measure(&app, on) == 0, "on: the hook");
+    CHECK(hash_file(t_on) == h, "on: the file moved");
+    check_measured("on", on);
 
-    /* On, a 48 kHz source (M4: the encoder keeps the source's rate):
-     * re-encoded in place, the row marked; the second run a skip. */
+    /* On, a 48 kHz FLAC: the measure is a plain decode, the rate is
+     * nobody's business (no encoder in the way). */
     CBTrack *on48 = cb_library_add_file(&app.lib, t_on48, &err);
     CHECK(on48, "add on48: %s", err ? strerror(err) : "?");
     h = hash_file(t_on48);
-    CHECK(cb_app_wildchild_track(&app, on48) == 0, "on48: the hook");
-    CHECK(hash_file(t_on48) != h, "on48: the file stayed");
-    CHECK(on48 && !strcmp(on48->wc_preset, "balanced"), "on48: the marker (%s)",
-          on48 ? on48->wc_preset : "?");
-    h = hash_file(t_on48);
-    CHECK(cb_app_wildchild_track(&app, on48) == 0, "on48: the second run");
-    CHECK(hash_file(t_on48) == h, "on48: the second run touched the file");
+    CHECK(cb_app_wildchild_measure(&app, on48) == 0, "on48: the hook");
+    CHECK(hash_file(t_on48) == h, "on48: the file moved");
+    check_measured("on48", on48);
 
-    /* A file the encoder will not take (a 32 kHz FLAC): a failure, the
-     * file byte for byte, no marker; the import goes on (the next add
-     * still works). */
+    /* A 32 kHz FLAC: the encoder refuses the rate, the measure does not
+     * (the hook's old -ENOTSUP path is the Condition action's now). */
     CBTrack *bad = cb_library_add_file(&app.lib, t_bad, &err);
     CHECK(bad, "add bad: %s", err ? strerror(err) : "?");
     h = hash_file(t_bad);
-    CHECK(cb_app_wildchild_track(&app, bad) == -ENOTSUP, "bad: the hook");
+    CHECK(cb_app_wildchild_measure(&app, bad) == 0, "bad: the hook");
     CHECK(hash_file(t_bad) == h, "bad: the file moved");
-    CHECK(bad && bad->wc_preset[0] == 0, "bad: a marker");
+    check_measured("bad", bad);
     CBTrack *again = cb_library_add_file(&app.lib, t_off, &err);
     CHECK(again, "the import went on: %s", err ? strerror(err) : "?");
 
+    /* The measurements are the row's: a re-probe (the refresh) keeps
+     * them, and a file the Condition action rewrites is not the one that
+     * was measured - the next section's batch says so on `on48`. */
+
     /* On demand (M4, the track's context menu), on the worker thread:
      * the batch with the config's preset, whatever the import's switch
-     * says - `off` was never processed, `on48` is marked (balanced) and
-     * runs again, `bad` the encoder will not take. One batch at a time
-     * (-EBUSY); the results are applied on the owner thread, as the
-     * ticks come. */
+     * says - `off` was never processed, `on48` is measured (no marker)
+     * and is taken, `bad` the encoder will not take (a 32 kHz FLAC). One
+     * batch at a time (-EBUSY); the results are applied on the owner
+     * thread, as the ticks come. */
     app.lib.cfg.wildchild_enabled = false;
     app.lib.cfg.wildchild_preset = CB_WILD_PRESET_BIG_BOOST;
     uint64_t ids[3] = { off->id, on48->id, bad->id };
@@ -213,8 +221,12 @@ int main(int argc, char **argv)
     CHECK(hash_file(t_off) != h_off, "batch: the unprocessed file stayed");
     CHECK(off && !strcmp(off->wc_preset, "big-boost"), "batch: the unprocessed marker (%s)",
           off ? off->wc_preset : "?");
-    CHECK(on48 && !strcmp(on48->wc_preset, "big-boost"), "batch: the re-marked (%s)",
+    CHECK(on48 && !strcmp(on48->wc_preset, "big-boost"), "batch: the marker (%s)",
           on48 ? on48->wc_preset : "?");
+    /* The rewrite is not the file that was measured: the measurements
+     * are gone (0/0), the marker stays. */
+    CHECK(on48 && on48->wc_lufs == 0.0 && on48->wc_peak == 0.0, "batch: the stale measure (%f/%f)",
+          on48 ? on48->wc_lufs : 0.0, on48 ? on48->wc_peak : 0.0);
     CHECK(hash_file(t_bad) == h_bad, "batch: the refused file moved");
     CHECK(bad && bad->wc_preset[0] == 0, "batch: a marker on the refused");
     /* A batch that all takes: 0 (the marked tracks run again). */

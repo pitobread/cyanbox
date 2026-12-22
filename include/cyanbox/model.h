@@ -316,9 +316,16 @@ typedef struct CBTrack {
     bool    has_artwork;
 
     /* Wildchild (cyanbox/wildchild.h): the preset that last processed this
-     * file ("balanced", "festival", "big-boost"), "" when it never ran on it
-     * (cb_app_wildchild_track sets it and the library refresh keeps it). */
+     * file in place ("balanced", "festival", "big-boost"), "" when the
+     * Condition action never ran on it (it sets it; the library refresh
+     * keeps it). */
     char    wc_preset[16];
+    /* The measured loudness, read-only stats of the file as it was when
+     * imported (cb_app_wildchild_measure): the EBU R128 integrated (LUFS)
+     * and the 4x-oversampled true peak (dBTP), 0/0 when never measured.
+     * They go stale when the file changes (the refresh zeros them); the
+     * export's gain pass measures the source itself at the export. */
+    double  wc_lufs, wc_peak;
 
     /* Library bookkeeping */
     int64_t added;                  /* epoch seconds */
