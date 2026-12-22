@@ -1,18 +1,48 @@
-This fork of Cyanbox adds in a few features. It has the option to change
-how many tracks encode at the same time(main).  Use this if you get errors on lower 
-power gpus trying to analyse your library.  it also has a built in EQ to 
-change the LUFS when enabled so the overall loudness stays the same on 
-your CDJ prepped Audio on the wildchild branch.  This re writes your files so it is best to copy 
-your playlist to a separate folder unless you want the eq'ing applied to 
-all your files.
+This fork of cyanbox adds a few features for real-world DJ use on top of
+the upstream project. Everything is opt-in or purely additive, and the
+upstream defaults stay the defaults.
 
-The testing branch is just that, experimental and bugfixes, it may be broken sometimes.
+**main** (the stable branch)
+ * **Beat This batch size** (`analysis.beatthis_batch`, 1–4, default 1):
+   how many tracks are analysed through the beat model at the same time.
+   Lower it if you get errors on a lower-power GPU while analysing your
+   library.
+ * A USB button in the file browser, and large drops of files are processed
+   in batches so the interface doesn't hang.
+ * Phrase markers on the waveforms (`ui.phrase_bars`, default every 4
+   bars), with a SET BAR 1 tool to anchor them to bar 1.
+ * Cues keep their times when a grid is re-analysed; missing files are
+   re-checked when a removable volume mounts or unmounts; Space works as
+   transport while a scrub is in progress.
+ * An install script for the desktop entry, icon and keyboard shortcut.
 
-It also has some ease of use add ons that I found over using cyanbox to make 
-the user experience a bit smoother.
+**wildchild** (the loudness branch)
+ * A built-in loudness conditioner for CDJ-prepped audio: it measures a
+   track with EBU R128 (integrated LUFS and the 4x true peak), de-clips
+   it, adds a little warmth, brings it to a target loudness with a
+   constant gain and safety-limits it, so a whole playlist sits at the
+   same level. Presets: Balanced (-11 LUFS), Festival (-9 LUFS),
+   Big Boost (-7.5 LUFS).
+ * Three ways to run it:
+   * "Measure loudness on import" in the Analysis settings: read-only;
+     the LUFS and peak sit on the track's row and the file is never
+     touched.
+   * Right-click → **Condition Tracks**: re-encodes the file in place —
+     copy the tracks to a separate folder first unless you want the
+     whole library re-written.
+   * **Apply Gain** in the export dialog: the chain runs inside the USB
+     export; the stick gets the processed audio and your library files
+     stay untouched.
+ * A `cyanbox-wildchild` CLI to process files that are not in the library.
+ * AIFF as a stick format alongside FLAC, WAV and MP3 (the tags and the
+   cue points are kept).
+ * The CDJ's plays and sessions pulled from a stick show in the History
+   without PRO DJ LINK.
+ * Window controls (minimise, maximise, close) on the menu bar, and a
+   foldable info panel.
 
-
-
+**testing** (experimental)
+Experimental features and bug fixes; it may be broken sometimes.
 
 
 [cyanbox](#cyanbox)
