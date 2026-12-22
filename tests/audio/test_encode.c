@@ -135,9 +135,10 @@ int main(void)
     CBAudio src, out;
     CHECK(cb_decode(flac, 0, 0, &src) >= 0, "decode the source");
 
-    /* FLAC and WAV of the 16-bit 44.1 kHz source: its samples. */
+    /* FLAC, WAV and AIFF of the 16-bit 44.1 kHz source: its samples. */
     static const struct { enum CBEncodeFormat f; const char *name; } fmts[] = {
         { CB_ENCODE_FLAC, "o16.flac" }, { CB_ENCODE_WAV, "o16.wav" },
+        { CB_ENCODE_AIFF, "o16.aiff" },
     };
     Mem m = { 0 };
     CBEncoded e;
@@ -200,6 +201,7 @@ int main(void)
     CHECK(ref24.rate == 48000, "flac24 at %d Hz", ref24.rate);
     static const struct { enum CBEncodeFormat f; const char *name; } fmts24[] = {
         { CB_ENCODE_FLAC, "o24n.flac" }, { CB_ENCODE_WAV, "o24n.wav" },
+        { CB_ENCODE_AIFF, "o24n.aiff" },
     };
     for (size_t i = 0; i < CB_ARRAY_ELEMS(fmts24); i++) {
         CHECK(encode(flac24, (CBEncodeOptions) { .format = fmts24[i].f, .rate = 48000,

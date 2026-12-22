@@ -549,6 +549,8 @@ static void test_formats(CBLibrary *lib)
           { 1.5, 1.5, 0, 1.5, 1.5 } },
         { CB_STICK_MP3, "mp3", { ".mp3", ".mp3", ".mp3", ".mp3", ".mp3" }, { 1, 1, 1, 1, 1 },
           { -1, -1, -1, -1, -1 } },
+        { CB_STICK_AIFF, "aiff", { ".aiff", ".aiff", ".aiff", ".aiff", ".aiff" },
+          { 12, 12, 12, 12, 12 }, { 1.5, 1.5, 0, 1.5, 1.5 } },
     };
     for (size_t w = 0; w < CB_ARRAY_ELEMS(want); w++) {
         char *dir = cb_asprintf("%s/stick-%s", root, want[w].name);

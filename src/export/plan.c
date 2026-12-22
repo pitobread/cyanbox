@@ -935,7 +935,7 @@ static int stick_source(const CBTrack *t, int kind, bool stored, CBPlanTrack *pt
         return CB_ERROR(EINVAL);
     static const int formats[] = {
         [CB_TRANSCODE_STICK_FLAC] = CB_ENCODE_FLAC, [CB_TRANSCODE_STICK_WAV] = CB_ENCODE_WAV,
-        [CB_TRANSCODE_STICK_MP3] = CB_ENCODE_MP3,
+        [CB_TRANSCODE_STICK_MP3] = CB_ENCODE_MP3, [CB_TRANSCODE_STICK_AIFF] = CB_ENCODE_AIFF,
     };
     CBPlanEncode e = { true, formats[kind], CB_MIN(p->channels, 2) };
     pt->encode = e;
@@ -948,9 +948,9 @@ static int stick_source(const CBTrack *t, int kind, bool stored, CBPlanTrack *pt
     cb_flac_info_free(&p->flac);
     p->mp3 = (CBMp3Info) { 0 };
     static const char *const codec[] = { [CB_ENCODE_FLAC] = "flac", [CB_ENCODE_WAV] = "pcm_s16le",
-                                         [CB_ENCODE_MP3] = "mp3" };
+                                         [CB_ENCODE_MP3] = "mp3", [CB_ENCODE_AIFF] = "pcm_s16be" };
     static const char *const box[] = { [CB_ENCODE_FLAC] = "flac", [CB_ENCODE_WAV] = "wav",
-                                       [CB_ENCODE_MP3] = "mp3" };
+                                       [CB_ENCODE_MP3] = "mp3", [CB_ENCODE_AIFF] = "aiff" };
     snprintf(p->codec, sizeof(p->codec), "%s", codec[e.format]);
     snprintf(p->container, sizeof(p->container), "%s", box[e.format]);
     int64_t pcm = frames * e.channels * 2;
@@ -964,7 +964,9 @@ static int stick_source(const CBTrack *t, int kind, bool stored, CBPlanTrack *pt
         pt->file_size = nb * 1045;
     } else {
         p->bit_rate = CB_ENCODE_RATE * 16 * e.channels;
-        pt->file_size = e.format == CB_ENCODE_WAV ? 44 + pcm : same ? size : (int64_t)(0.6 * (double)pcm);
+        pt->file_size = e.format == CB_ENCODE_WAV ? 44 + pcm
+                          : e.format == CB_ENCODE_AIFF ? 110 + pcm
+                          : same ? size : (int64_t)(0.6 * (double)pcm);
     }
     p->total_samples = frames;
     p->duration = (double)frames / CB_ENCODE_RATE;
@@ -1102,7 +1104,7 @@ int cb_plan_build_cb(const CBLibrary *lib, CBTrack *const *tracks, int nb_tracks
 
         /* The extension is what is served's: a WAV's for Link's own. */
         static const char *const as[] = { [CB_ENCODE_FLAC] = "x.flac", [CB_ENCODE_WAV] = "x.wav",
-                                          [CB_ENCODE_MP3] = "x.mp3" };
+                                          [CB_ENCODE_MP3] = "x.mp3", [CB_ENCODE_AIFF] = "x.aiff" };
         const char *named = pt->pcm ? "pcm.wav" : as[pt->encode.format];
         if (!(pt->usb_path = usb_path(t, named, map_taken, &used))) {
             ret = CB_ERROR(ENOMEM);

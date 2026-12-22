@@ -496,8 +496,9 @@ static const Made *record_find(const Record *r, const char *path)
 
 static void spec_of(const CBPlanEncode *e, const CBExportOptions *opt, char out[48])
 {
-    static const char *const names[] = { "flac", "wav", "mp3" };
-    snprintf(out, 48, "%s/16/%d/%d", names[CB_CLAMP(e->format, 0, 2)], CB_ENCODE_RATE, e->channels);
+    static const char *const names[] = { "flac", "wav", "mp3", "aiff" };
+    snprintf(out, 48, "%s/16/%d/%d", names[CB_CLAMP(e->format, 0, (int)CB_ARRAY_ELEMS(names) - 1)],
+             CB_ENCODE_RATE, e->channels);
 #ifdef CYANBOX_WILDCHILD
     /* The gain pass is part of the file's identity: a stick built with
      * gain (this preset) is rebuilt when it turns off or the preset
@@ -1864,13 +1865,13 @@ static int produce_encode(Audio *a, int i)
 #endif /* CYANBOX_WILDCCHILD */
 
     int ret = put_piece(a, (Piece) { .kind = P_OPEN, .track = i });
-    /* A WAV's size known before it is written: the plan's frames. The
-     * staged render is the source's audio (the gain's), the tags still
-     * the source's, read from the source file. */
+    /* A WAV's or AIFF's size known before it is written: the plan's
+     * frames. The staged render is the source's audio (the gain's), the
+     * tags still the source's, read from the source file. */
     CBEncodeOptions o = {
         .format = e->format, .channels = e->channels, .tags = e->format != CB_ENCODE_WAV,
         .tags_from = staged ? t->source : NULL,
-        .frames = e->format == CB_ENCODE_WAV ? t->total_samples : 0,
+        .frames = e->format == CB_ENCODE_WAV || e->format == CB_ENCODE_AIFF ? t->total_samples : 0,
         .write = enc_write, .seek = enc_seek, .opaque = a, .cancelled = stopped,
     };
     if (ret >= 0)
@@ -2122,8 +2123,8 @@ static void learnt_free(Learnt *l, int nb)
     free(l);
 }
 
-/* "flac", "wav", "mp3". */
-static const char *const stick_formats[] = { "flac", "wav", "mp3" };
+/* "flac", "wav", "mp3", "aiff". */
+static const char *const stick_formats[] = { "flac", "wav", "mp3", "aiff" };
 
 const char *cb_stick_format_name(int format)
 {
@@ -2142,9 +2143,10 @@ int cb_stick_format_parse(const char *name)
 static int stick_kind(const CBExportOptions *opt)
 {
     switch (opt->format) {
-    case CB_STICK_WAV: return CB_TRANSCODE_STICK_WAV;
-    case CB_STICK_MP3: return CB_TRANSCODE_STICK_MP3;
-    default:           return CB_TRANSCODE_STICK_FLAC;
+    case CB_STICK_WAV:  return CB_TRANSCODE_STICK_WAV;
+    case CB_STICK_MP3:  return CB_TRANSCODE_STICK_MP3;
+    case CB_STICK_AIFF: return CB_TRANSCODE_STICK_AIFF;
+    default:            return CB_TRANSCODE_STICK_FLAC;
     }
 }
 

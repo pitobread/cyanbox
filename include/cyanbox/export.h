@@ -74,14 +74,16 @@ static inline void cb_export_rate_text(int64_t rate, int64_t seconds_left, char 
  * 44.1 kHz and 16 bits, so it is the audio the analysis was made of; of
  * its one or two channels, stereo for more. FLAC (the default, level 8,
  * for the CDJ-2000NXS2 and later), WAV (every player reads it, the
- * CDJ-900 and the others before the CDJ-2000NXS2 included), or MP3 at
- * 320 kbit/s CBR. */
+ * CDJ-900 and the others before the CDJ-2000NXS2 included), MP3 at
+ * 320 kbit/s CBR, or AIFF (16-bit PCM, big-endian, with its ID3v2 tags
+ * and cover). */
 enum CBStickFormat {
     CB_STICK_FLAC = 0,
     CB_STICK_WAV,
     CB_STICK_MP3,
+    CB_STICK_AIFF,
 };
-/* "flac", "wav", "mp3"; the parse returns -1 for anything else. */
+/* "flac", "wav", "mp3", "aiff"; the parse returns -1 for anything else. */
 const char *cb_stick_format_name(int format);
 int  cb_stick_format_parse(const char *name);
 
@@ -164,6 +166,7 @@ enum CBTranscode {
     CB_TRANSCODE_STICK_FLAC,
     CB_TRANSCODE_STICK_WAV,
     CB_TRANSCODE_STICK_MP3,
+    CB_TRANSCODE_STICK_AIFF,
 };
 
 /* How a plan learns about the files. */

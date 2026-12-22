@@ -12,8 +12,8 @@
  *                                  (default false: the comment field is the
  *                                  user's and starts empty)
  *   export.key_notation  export.pdb  export.onelibrary
- *   export.format                  the stick's audio: flac (the default), wav
- *                                  or mp3 (cyanbox/export.h CBStickFormat)
+ *   export.format                  the stick's audio: flac (the default), wav,
+ *                                  mp3 or aiff (cyanbox/export.h CBStickFormat)
  *   export.device_name
  *   export.background_color        the players' background for the stick's
  *                                  library: default or one of the eight
@@ -365,7 +365,7 @@ static bool *bool_field(CBConfig *c, const char *key)
 #define STR(x) STR_(x)
 
 /* export.format's values, by CBStickFormat (cyanbox/export.h). */
-static const char *const format_names[] = { "flac", "wav", "mp3" };
+static const char *const format_names[] = { "flac", "wav", "mp3", "aiff" };
 
 /* analysis.grid_lock's values, by CBConfig.grid_lock. */
 static const char *const grid_lock_names[] = { "off", "always", "auto" };
@@ -390,7 +390,7 @@ const char *cb_config_takes(const char *key)
     case K_SPLIT:    return "a position, 0 or more (0: the default)";
     case K_BACKGROUND:
         return "default, pink, red, orange, yellow, green, aqua, blue or purple";
-    case K_FORMAT:   return "flac, wav or mp3";
+    case K_FORMAT:   return "flac, wav, mp3 or aiff";
     case K_GRID_LOCK: return "off, always or auto";
     case K_WC_PRESET: return "balanced, festival or big-boost";
     default:         return NULL;

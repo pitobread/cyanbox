@@ -1023,7 +1023,10 @@ static void export_dialog(UiState *ui)
             "FLAC (the CDJ-2000NXS2 and later)",
             "WAV (every player, the CDJ-900 included)",
             "MP3, 320 kbit/s",
+            "AIFF (16-bit PCM, its tags and cover)",
         };
+        if (es.format < 0 || es.format >= (int)IM_ARRAYSIZE(formats))
+            es.format = 0;
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Audio");
         ImGui::SameLine();
@@ -1031,7 +1034,8 @@ static void export_dialog(UiState *ui)
         ImGui::Combo("##format", &es.format, formats, IM_ARRAYSIZE(formats));
         ui_tooltip("Every track is encoded as it is written, 16-bit at 44.1 kHz, from the very "
                    "audio the analysis was made of. WAV is for the CDJ-900 and the other players "
-                   "that read no FLAC.");
+                   "that read no FLAC. AIFF is 16-bit PCM in the player's own container, with "
+                   "its tags and cover as ID3v2.");
         {
             static const char *const gain_presets[] = { "Balanced (-11 LUFS)", "Festival (-9 LUFS)",
                                                         "Big Boost (-7.5 LUFS)" };

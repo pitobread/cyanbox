@@ -238,14 +238,17 @@ static int open_output(Enc *e)
     const CBEncodeOptions *o = e->o;
     static const enum AVCodecID codecs[] = {
         [CB_ENCODE_FLAC] = AV_CODEC_ID_FLAC, [CB_ENCODE_WAV] = AV_CODEC_ID_PCM_S16LE,
-        [CB_ENCODE_MP3] = AV_CODEC_ID_MP3,
+        [CB_ENCODE_MP3] = AV_CODEC_ID_MP3, [CB_ENCODE_AIFF] = AV_CODEC_ID_PCM_S16BE,
     };
     static const char *const muxers[] = {
         [CB_ENCODE_FLAC] = "flac", [CB_ENCODE_WAV] = "wav", [CB_ENCODE_MP3] = "mp3",
+        [CB_ENCODE_AIFF] = "aiff",
     };
     enum AVCodecID id = codecs[o->format];
     if (o->format == CB_ENCODE_WAV && o->bit_depth == 24)
         id = AV_CODEC_ID_PCM_S24LE;
+    else if (o->format == CB_ENCODE_AIFF && o->bit_depth == 24)
+        id = AV_CODEC_ID_PCM_S24BE;
     const AVCodec *codec = avcodec_find_encoder(id);
     if (!codec)
         return CB_ERROR(ENOTSUP);
@@ -321,6 +324,11 @@ static int open_output(Enc *e)
     AVDictionary *mux = NULL;
     if (o->format == CB_ENCODE_MP3) {
         av_dict_set(&mux, "write_xing", "0", 0);
+        av_dict_set(&mux, "id3v2_version", "3", 0);
+    } else if (o->format == CB_ENCODE_AIFF) {
+        /* The ID3 chunk, the tags and the cover in it (the NAME chunk
+         * carries the title too, the old players' way). */
+        av_dict_set(&mux, "write_id3v2", "1", 0);
         av_dict_set(&mux, "id3v2_version", "3", 0);
     }
     ret = avformat_write_header(e->oc, &mux);
@@ -432,7 +440,7 @@ int cb_encode(const char *path, const CBEncodeOptions *o, CBEncoded *out)
 {
     if (out)
         *out = (CBEncoded) { 0 };
-    if (!path || !o || !o->write || (unsigned)o->format > CB_ENCODE_MP3 || o->channels < 0 ||
+    if (!path || !o || !o->write || (unsigned)o->format > CB_ENCODE_AIFF || o->channels < 0 ||
         o->channels > 2)
         return CB_ERROR(EINVAL);
     int rate = o->rate ? o->rate : CB_ENCODE_RATE;
