@@ -283,6 +283,55 @@ static void test_m3u_roundtrip(const char *dir, const char *root)
     cb_library_close(&lib);
 }
 
+/* A stick's playlist into the library's root (the sync dialog's import):
+ * a new playlist in the stick's order, the entries not in the library
+ * skipped; a second import reuses the root's same-named playlist, the
+ * entries it already has kept where they are; a folder's same-named
+ * playlist is not touched. */
+static void test_import(const char *root)
+{
+    CBLibrary lib;
+    CHECK(cb_library_open(&lib, root) == 0);
+    CBTrack *t[5] = { NULL };
+    for (int i = 1; i <= 4; i++)
+        t[i] = cb_library_find_id(&lib, (uint64_t)i);
+    CHECK(t[1] && t[4]);
+    if (!t[1] || !t[4])
+        return;
+
+    /* This library's own stick: the ids are the library's. 999 is on
+     * the stick, not in the library: skipped. */
+    uint32_t ids[] = { 2, 1, 999, 3 };
+    CHECK(cb_library_import_playlist(&lib, "Set", ids, 4) == 3);
+    CBPlaylist *set = cb_library_playlist_find(&lib, "Set");
+    CHECK(set && cb_library_folder_of(&lib, set) == lib.root_folder);
+    CHECK(ids_are(set, IDS(2, 1, 3)));
+
+    /* A later sync imports into the same name: 3 stays where it is, 4
+     * is appended. */
+    uint32_t ids2[] = { 3, 4 };
+    CHECK(cb_library_import_playlist(&lib, "Set", ids2, 2) == 1);
+    CHECK(ids_are(set, IDS(2, 1, 3, 4)));
+
+    /* A folder's same-named playlist stands aside. */
+    CBPlaylistFolder *f = cb_library_folder_create(&lib, NULL, "F");
+    CBPlaylist *sub = f ? cb_library_playlist_create(&lib, f, "Set") : NULL;
+    CHECK(sub);
+    uint32_t ids3[] = { 1 };
+    CHECK(cb_library_import_playlist(&lib, "Set", ids3, 1) == 0);
+    CHECK(sub->nb == 0 && set->nb == 4);
+
+    /* No name, no entries: nothing. */
+    CHECK(cb_library_import_playlist(&lib, "", ids, 4) == CB_ERROR(ENOENT));
+    CHECK(cb_library_import_playlist(&lib, "Empty", ids, 0) == 0);
+    CBPlaylist *empty = cb_library_playlist_find(&lib, "Empty");
+    CHECK(empty && empty->nb == 0);
+
+    CHECK(dense(&lib));
+    CHECK(cb_library_check(&lib) == 0);
+    cb_library_close(&lib);
+}
+
 int main(void)
 {
     char *dir = test_dir("playlist");
@@ -299,6 +348,7 @@ int main(void)
     test_tree(root, music);
     test_m3u(dir, root, music);
     test_m3u_roundtrip(dir, root);
+    test_import(root);
 
     if (!test_failures)
         test_rm_rf(dir);

@@ -802,6 +802,33 @@ int cb_library_playlist_remove_at(CBLibrary *lib, CBPlaylist *p, int index)
     return set_entries(lib, p, ids, p->nb - 1);
 }
 
+int cb_library_import_playlist(CBLibrary *lib, const char *name, const uint32_t *ids, int nb)
+{
+    if (!name_ok(name))
+        return CB_ERROR(ENOENT);
+    /* The root's playlist of the name, or a new one: an import into an
+     * existing set adds its missing entries, it does not clone. */
+    CBPlaylist *p = NULL;
+    for (int i = 0; i < lib->root_folder->nb_playlists; i++)
+        if (!strcmp(lib->root_folder->playlists[i]->name, name))
+            p = lib->root_folder->playlists[i];
+    if (!p && !(p = cb_library_playlist_create(lib, lib->root_folder, name)))
+        return CB_ERROR(ENOMEM);
+    int added = 0;
+    for (int i = 0; i < nb; i++) {
+        const CBTrack *t = cb_library_find_id(lib, ids[i]);
+        if (!t)
+            continue;
+        bool have = false;
+        for (int k = 0; k < p->nb; k++)
+            if (p->track_ids[k] == t->id)
+                have = true;
+        if (!have && cb_library_playlist_add(lib, p, t, -1) == 0)
+            added++;
+    }
+    return added;
+}
+
 int cb_library_playlist_move(CBLibrary *lib, CBPlaylist *p, int from, int to)
 {
     if (!cb_library_folder_of(lib, p))

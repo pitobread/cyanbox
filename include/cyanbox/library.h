@@ -319,6 +319,11 @@ int   cb_library_folder_rename(CBLibrary *lib, CBPlaylistFolder *f, const char *
 int   cb_library_playlist_delete(CBLibrary *lib, CBPlaylist *p);
 int   cb_library_folder_delete(CBLibrary *lib, CBPlaylistFolder *f);     /* and everything in it */
 int   cb_library_playlist_add(CBLibrary *lib, CBPlaylist *p, const CBTrack *t, int at);   /* at = -1: append; a track may appear once per playlist */
+/* The stick's playlist into the library's root: its same-named playlist
+ * there, or a new one, the entries that are in the library in the
+ * stick's order, the ones already in it kept as they are. Returns the
+ * number of tracks added. */
+int   cb_library_import_playlist(CBLibrary *lib, const char *name, const uint32_t *ids, int nb);
 int   cb_library_playlist_remove_at(CBLibrary *lib, CBPlaylist *p, int index);
 int   cb_library_playlist_move(CBLibrary *lib, CBPlaylist *p, int from, int to);
 /* Moves a playlist or folder under another folder, at `position` (-1: last). */
