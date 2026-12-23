@@ -9,8 +9,6 @@ upstream defaults stay the defaults.
    library.
  * A USB button in the file browser, and large drops of files are processed
    in batches so the interface doesn't hang.
- * Phrase markers on the waveforms (`ui.phrase_bars`, default every 4
-   bars), with a SET BAR 1 tool to anchor them to bar 1.
  * Cues keep their times when a grid is re-analysed; missing files are
    re-checked when a removable volume mounts or unmounts; Space works as
    transport while a scrub is in progress.
