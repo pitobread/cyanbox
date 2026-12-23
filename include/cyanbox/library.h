@@ -252,6 +252,10 @@ int      cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played
 /* Every row, oldest first (by played_at, then as added); the caller frees
  * each session and the array. */
 int      cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb);
+/* The History's text backup: the rows to a file the user picks (one session's
+ * when `session` is non-empty, the whole otherwise), in the order played (a
+ * session's, the mix's order), written atomically. 0, or negative the errno. */
+int      cb_library_history_export_text(const CBLibrary *lib, const char *path, const char *session);
 /* Every row of a track: how many there were. */
 int      cb_library_history_remove(CBLibrary *lib, uint64_t track_id);
 /* One row, by its CBHistoryEntry.id: 1, or 0 when there is none. */

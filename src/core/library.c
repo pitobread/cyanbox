@@ -38,6 +38,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "cyanbox/audio.h"
@@ -1711,6 +1712,87 @@ int cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb)
     *out = a.data;
     *nb = (int)a.nb;
     return 0;
+}
+
+int cb_library_history_export_text(const CBLibrary *lib, const char *path, const char *session)
+{
+    char *abs = cb_path_abs(path);
+    if (!abs)
+        return CB_ERROR(ENOENT);
+    CBHistoryEntry *entries = NULL;
+    char *text = NULL;
+    size_t size = 0;
+    int nb = 0;
+    int ret = cb_library_history((CBLibrary *)lib, &entries, &nb);
+    if (ret < 0)
+        goto out;
+
+    /* One session's rows when `session` is non-empty, the whole otherwise. */
+    const bool one = session && session[0];
+    int matched = 0;
+    for (int i = 0; i < nb; i++)
+        if (!one || !strcmp(entries[i].session, session))
+            matched++;
+
+    /* Nothing to back up: no plays yet, or the session no one played. */
+    if (matched == 0) {
+        ret = CB_ERROR(ENOENT);
+        goto out;
+    }
+
+    FILE *f = open_memstream(&text, &size);
+    if (!f) {
+        ret = CB_ERROR(ENOMEM);
+        goto out;
+    }
+    {
+        time_t now = time(NULL);
+        struct tm stamp;
+        localtime_r(&now, &stamp);
+        char when[32];
+        strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &stamp);
+        fprintf(f, "# cyanbox history\n");
+        fprintf(f, "# exported   %s\n", when);
+        fprintf(f, "# scope      %s\n", one ? "session" : "all");
+        if (one)
+            fprintf(f, "# session    %s\n", session);
+        fprintf(f, "# entries    %d\n", matched);
+        fprintf(f, "#\n");
+        fprintf(f, "# <played (local)>  <deck>  [<session>]  <artist - title>\n");
+        fprintf(f, "#   <file path>\n");
+        for (int i = 0; i < nb; i++) {
+            CBHistoryEntry *e = &entries[i];
+            if (one && strcmp(e->session, session))
+                continue;
+            const CBTrack *t = cb_library_find_id(lib, e->track_id);
+            struct tm pt;
+            localtime_r(&e->played_at, &pt);
+            char pw[32];
+            strftime(pw, sizeof(pw), "%Y-%m-%d %H:%M:%S", &pt);
+            char deck[16];
+            if (e->player > 0)
+                snprintf(deck, sizeof(deck), "deck%d", e->player);
+            else
+                snprintf(deck, sizeof(deck), "hand");
+            char display[512];
+            const char *title = t ? cb_track_display(t, display, sizeof(display)) : "(unknown track)";
+            fprintf(f, "%s  %-7s  [%s]  %s\n", pw, deck, e->session[0] ? e->session : "-", title);
+            fprintf(f, "  %s\n", t ? t->path : "(unknown track)");
+        }
+        if (fclose(f))
+            ret = CB_ERROR(ENOMEM);
+    }
+    if (ret >= 0)
+        ret = cb_file_write_atomic(abs, text, size);
+    if (ret < 0)
+        cb_err("cannot write %s: %s", abs, strerror(-ret));
+out:
+    free(text);
+    for (int i = 0; i < nb; i++)
+        free(entries[i].session);
+    free(entries);
+    free(abs);
+    return ret;
 }
 
 int cb_library_history_remove(CBLibrary *lib, uint64_t track_id)

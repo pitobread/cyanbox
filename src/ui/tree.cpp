@@ -302,6 +302,8 @@ static void node_menu(UiState *ui, CBPlaylistFolder *parent, CBPlaylistFolder *f
             ui->delete_folder = folder != nullptr;
             ui->want_delete_popup = true;
         }
+        if (pl && ImGui::MenuItem("Save as m3u8..."))
+            ui_open_save_playlist(ui, pl);
     }
 }
 
@@ -909,6 +911,11 @@ static void tree_nodes(UiState *ui)
         node_label(ui, ImVec2(a.x + ImGui::GetTreeNodeToLabelSpacing() - PX(14), a.y), b, 6,
                    "History", cb_app_history_count(app),
                    app->current_history && !app->current_history_session);
+        if (ImGui::BeginPopupContextItem("##history_menu", ImGuiPopupFlags_MouseButtonRight)) {
+            if (ImGui::MenuItem("Save as text..."))
+                ui_open_save_history(ui, "");
+            ImGui::EndPopup();
+        }
         if (hopen && nb_sessions > 0) {
             for (int i = 0; i < nb_sessions; i++) {
                 const char *name = nullptr;
@@ -933,6 +940,12 @@ static void tree_nodes(UiState *ui)
                 }
                 node_label(ui, ImVec2(sa.x + ImGui::GetTreeNodeToLabelSpacing() - PX(14), sa.y),
                            sb, 6, name, count, ss);
+                if (ImGui::BeginPopupContextItem("##history_session_menu",
+                                                 ImGuiPopupFlags_MouseButtonRight)) {
+                    if (ImGui::MenuItem("Save as text..."))
+                        ui_open_save_history(ui, name);
+                    ImGui::EndPopup();
+                }
             }
             ImGui::TreePop();
         }

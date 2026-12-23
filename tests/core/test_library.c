@@ -627,6 +627,96 @@ static void test_history(void)
     free(dir);
 }
 
+/* A file's contents, NUL-terminated (malloc'd); NULL when it cannot be read. */
+static char *read_file_to_str(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = n >= 0 ? malloc((size_t)n + 1) : NULL;
+    if (buf) {
+        size_t rd = fread(buf, 1, (size_t)(n >= 0 ? n : 0), f);
+        buf[rd] = '\0';
+    }
+    fclose(f);
+    return buf;
+}
+
+/* The history's text export: the plays in the order played (a session's
+ * export only that session's), a header per session, each play's title and
+ * path; nothing to save, or a session that is no one, is a failure. */
+static void test_history_export(void)
+{
+    char *dir = test_dir("library-history-export");
+    char *m = path_in(dir, "music");
+    CHECK(cb_mkdir_p(m) == 0);
+    char *pa = path_in(m, "a.wav"), *pb = path_in(m, "b.wav");
+    test_write_wav(pa, 1.0, 44100, 2, "Alpha", "Artist A", "2024");
+    test_write_wav(pb, 1.0, 44100, 2, "Beta", "Artist B", "2024");
+    CBLibrary lib;
+    CHECK(cb_library_open(&lib, dir) == 0);
+    int err = 0;
+    CBTrack *a = cb_library_add_file(&lib, pa, &err), *b = cb_library_add_file(&lib, pb, &err);
+    CHECK(a && b);
+    if (a && b) {
+        // Empty history: a failure, and no file left behind.
+        char *out0 = path_in(dir, "empty.txt");
+        CHECK(cb_library_history_export_text(&lib, out0, NULL) < 0);
+        CHECK(read_file_to_str(out0) == NULL);
+        free(out0);
+
+        // b in "Mix A", a unnamed, a in "Mix A": the plays in the order played
+        // are b, a, a.
+        CHECK(cb_library_history_add(&lib, b, 1000, 2, "Mix A") == 0);
+        CHECK(cb_library_history_add(&lib, a, 2000, 1, NULL) == 0);
+        CHECK(cb_library_history_add(&lib, a, 3000, 1, "Mix A") == 0);
+
+        char *out = path_in(dir, "all.txt");
+        CHECK(cb_library_history_export_text(&lib, out, NULL) == 0);
+        char *txt = read_file_to_str(out);
+        CHECK(txt != NULL);
+        if (txt) {
+            // Both titles, the session's header, and each play's file path.
+            CHECK(strstr(txt, "Alpha") != NULL);
+            CHECK(strstr(txt, "Beta") != NULL);
+            CHECK(strstr(txt, "Mix A") != NULL);
+            CHECK(strstr(txt, "a.wav") != NULL);
+            CHECK(strstr(txt, "b.wav") != NULL);
+            // The whole history keeps the unnamed play (session "-").
+            CHECK(strstr(txt, "[-]") != NULL);
+            free(txt);
+        }
+        free(out);
+
+        // "Mix A" alone: its two plays, the unnamed one left out.
+        char *out2 = path_in(dir, "mixa.txt");
+        CHECK(cb_library_history_export_text(&lib, out2, "Mix A") == 0);
+        char *txt2 = read_file_to_str(out2);
+        CHECK(txt2 != NULL);
+        if (txt2) {
+            CHECK(strstr(txt2, "Alpha") != NULL);
+            CHECK(strstr(txt2, "Beta") != NULL);
+            // The unnamed play (session "-") is left out of "Mix A".
+            CHECK(strstr(txt2, "[-]") == NULL);
+            free(txt2);
+        }
+        free(out2);
+
+        // A session no one played: a failure.
+        char *out3 = path_in(dir, "nosuch.txt");
+        CHECK(cb_library_history_export_text(&lib, out3, "No Such Session") < 0);
+        free(out3);
+    }
+    cb_library_close(&lib);
+    free(pa);
+    free(pb);
+    free(m);
+    free(dir);
+}
+
 /* PRO DJ LINK's handle tag: drawn the first time, never 0, written as
  * eight hex digits, the same after a config save and an open (which takes
  * away keys cyanbox does not know), another library's another; a row
@@ -1918,6 +2008,7 @@ int main(void)
     test_refresh();
     test_changes();
     test_history();
+    test_history_export();
     test_link_tag();
     test_link_wavs_go();
     test_dynamic_grid();

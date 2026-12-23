@@ -336,6 +336,144 @@ static void relocate(UiState *ui)
     ImGui::EndPopup();
 }
 
+/* -------------------------------------------------- Save a playlist / history */
+
+// A filesystem-safe filename from `name` (the path-breaking chars to '-').
+static void save_safe_name(char *buf, size_t size, const char *name)
+{
+    size_t o = 0;
+    for (size_t i = 0; name && name[i] && o + 1 < size; i++) {
+        unsigned char c = (unsigned char)name[i];
+        bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                  || c == ' ' || c == '.' || c == '_' || c == '-';
+        buf[o++] = ok ? (char)c : '-';
+    }
+    buf[o] = '\0';
+    if (!o)
+        snprintf(buf, size, "item");
+}
+
+// <home>/<name>, for a dialog's pre-filled destination.
+static std::string save_home_path(const std::string &name)
+{
+    const char *home = getenv("HOME");
+    return std::string(home && *home ? home : "/tmp") + "/" + name;
+}
+
+void ui_open_save_playlist(UiState *ui, CBPlaylist *p)
+{
+    if (!ui || !p)
+        return;
+    char safe[512];
+    save_safe_name(safe, sizeof(safe), p->name);
+    ui->dlg_save = true;
+    ui->save_kind = 0;
+    ui->save_playlist = p;
+    ui->save_session.clear();
+    snprintf(ui->save_title, sizeof(ui->save_title), "Save playlist as m3u8");
+    ui->save_path = save_home_path(safe) + ".m3u8";
+}
+
+void ui_open_save_history(UiState *ui, const std::string &session)
+{
+    if (!ui)
+        return;
+    char safe[512];
+    ui->dlg_save = true;
+    ui->save_kind = 1;
+    ui->save_playlist = nullptr;
+    ui->save_session = session;
+    if (session.empty()) {
+        snprintf(ui->save_title, sizeof(ui->save_title), "Save history as text");
+        ui->save_path = save_home_path("cyanbox-history.txt");
+    } else {
+        save_safe_name(safe, sizeof(safe), session.c_str());
+        snprintf(ui->save_title, sizeof(ui->save_title), "Save session as text");
+        ui->save_path = save_home_path(std::string("cyanbox-") + safe + ".txt");
+    }
+}
+
+// The playlist is still in the tree (defined below, as the export's prune
+// uses it): the dialog is not modal, so the tree can delete it while open.
+static bool playlist_in(const CBPlaylistFolder *f, const CBPlaylist *p);
+
+static void save_dialog(UiState *ui)
+{
+    CBApp *app = ui->app;
+    if (!ui->dlg_save || !app)
+        return;
+    bool open = true;
+    ui_centre_next(ui, 560, 0);
+    ImGuiWindowFlags wf = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                          ImGuiWindowFlags_AlwaysAutoResize;
+    if (!ImGui::Begin("##cyanbox_save", &open, wf)) {
+        ImGui::End();
+        return;
+    }
+    ui_escape_closes(&open);
+    ui_settle_centred();
+    if (!open)
+        ui->dlg_save = false;
+
+    ImGui::PushFont(ui->font_bold, 0.0f);
+    ImGui::TextUnformatted(ui->save_title);
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    bool playlist_ok = false;
+    if (ui->save_kind == 0)
+        playlist_ok = ui->save_playlist != nullptr &&
+                      playlist_in(app->lib.root_folder, ui->save_playlist);
+
+    char summary[256];
+    if (ui->save_kind == 0) {
+        if (playlist_ok)
+            snprintf(summary, sizeof(summary),
+                     "Playlist \"%s\" — %d track%s → an m3u8 (the tracks in order)",
+                     ui->save_playlist->name, ui->save_playlist->nb,
+                     ui->save_playlist->nb == 1 ? "" : "s");
+        else
+            snprintf(summary, sizeof(summary), "The playlist is gone — nothing to save.");
+    } else if (ui->save_session.empty())
+        snprintf(summary, sizeof(summary), "Every history entry → a plain-text file");
+    else
+        snprintf(summary, sizeof(summary),
+                 "Session \"%s\" → a plain-text file (in the order played)",
+                 ui->save_session.c_str());
+    ImGui::TextWrapped("%s", summary);
+    ImGui::Spacing();
+
+    ImGui::SetNextItemWidth(PX(500));
+    ui_input_string("##save_path", "Destination (e.g. ~/My Mix.m3u8)", &ui->save_path);
+    ImGui::SetKeyboardFocusHere(-1);
+
+    bool can_save = (ui->save_kind == 0 ? playlist_ok : true) && !ui->save_path.empty();
+    ImGui::BeginDisabled(!can_save);
+    if (ImGui::Button("Save", ImVec2(PX(110), 0))) {
+        const std::string path = ui->save_path;
+        int ret;
+        const char *what;
+        if (ui->save_kind == 0) {
+            ret = cb_library_playlist_export_m3u(&app->lib, ui->save_playlist, path.c_str());
+            what = "playlist";
+        } else {
+            ret = cb_library_history_export_text(&app->lib, path.c_str(),
+                                                 ui->save_session.c_str());
+            what = "history";
+        }
+        if (ret < 0)
+            cb_app_set_status(app, "Could not save the %s: %s", what, strerror(-ret));
+        else
+            cb_app_set_status(app, "Saved the %s to %s", what, path.c_str());
+        ui->dlg_save = false;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(PX(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+        open = false;
+    ImGui::End();
+}
+
 /* -------------------------------------------------------- analysis settings */
 
 struct BpmPreset { const char *label; double lo, hi; };
@@ -2059,6 +2197,7 @@ void ui_dialogs(UiState *ui)
 {
     confirm_remove(ui);
     relocate(ui);
+    save_dialog(ui);
     analysis_settings(ui);
     settings_dialog(ui);
     export_dialog(ui);
