@@ -260,10 +260,44 @@ typedef struct CBSyncItem {
     bool      accepted;       /* the interface's choice; default true */
 } CBSyncItem;
 
+/* The display metadata of a stick track, as the stick's own databases
+ * recorded it: export.pdb first, exportLibrary.db for the tracks the pdb
+ * lacks. Read-only, for showing history and playlists of a stick made on
+ * another machine, whose track ids this library does not know. */
+typedef struct CBStickMeta {
+    uint64_t stick_id;    /* the stick's content id (the other machine's track id) */
+    char    *title;
+    char    *artist;
+    char    *path;        /* on-stick path */
+    int      duration;    /* seconds, 0 when unknown */
+} CBStickMeta;
+/* A history session on the stick (export.pdb's CDJ tables, or
+ * exportLibrary.db's history tables), in the order played. Read-only while
+ * the stick is mounted: the dialog shows it, the diff and the apply only
+ * pull the entries whose tracks are in this library. */
+typedef struct CBHistList {
+    char      source;            /* 'p' export.pdb, 'o' exportLibrary.db */
+    uint32_t  id;
+    char     *name;
+    uint32_t *track_ids;
+    int       nb;
+} CBHistList;
+/* A playlist or folder on the stick (export.pdb's tree, parents first). */
+typedef struct CBStickPlaylist {
+    uint32_t id, parent_id;
+    bool     is_folder;
+    char    *name;
+    uint32_t *track_ids;
+    int      nb;
+} CBStickPlaylist;
+
 typedef struct CBStickState {
     char     *mount;
     int       nb_tracks;              /* tracks on the stick */
     int       nb_tracks_unknown;      /* not matched to the library */
+    CBStickMeta     *meta; int nb_meta;          /* every stick track, sorted by stick_id */
+    CBStickPlaylist *playlists; int nb_playlists; /* export.pdb's playlists, parents first */
+    CBHistList    *hist; int nb_hist;            /* the stick's history sessions, in the order played */
     struct { uint64_t track_id; CBCue *cues; int nb_cues; char *stick_path; } *tracks; int nb_track_states;
     struct { uint64_t track_id; int64_t played_at; char *label; } *plays; int nb_plays;
     CBKv     *settings; int nb_settings;  /* every value in the settings files found */
@@ -275,6 +309,9 @@ typedef struct CBStickState {
  * a stick (a mistyped mount point), never a stick with nothing to sync. */
 int  cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out);
 void cb_stick_state_free(CBStickState *s);
+/* The display metadata of a stick track id: NULL when the stick's databases
+ * have none for it. */
+const CBStickMeta *cb_stick_meta(const CBStickState *s, uint64_t stick_id);
 /* The non-const library: a pull by a build without the CDJ's sessions on
  * the History left its marker in the old form; the first diff since then
  * re-adds those plays to the History, once, with the list's name, before

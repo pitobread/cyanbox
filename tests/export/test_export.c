@@ -1170,6 +1170,93 @@ int main(void)
     free(four);
     CHECK_EQ(cb_inspect(stick, on_line, NULL), 0);
 
+    /* The reader carries what the stick knows: every track's metadata
+     * (the export.pdb's own, and exportLibrary.db's for tracks the pdb
+     * lacks), the export's playlists, and every history session, linked
+     * or not. */
+    {
+        uint8_t *b, *plain;
+        size_t n, pn;
+        CHECK_EQ(read_stick("/PIONEER/rekordbox/exportLibrary.db", &b, &n), 0);
+        CHECK_EQ(cb_sqlcipher_decrypt(b, n, cb_onelibrary_passphrase, NULL, 0, &plain, &pn), 0);
+        free(b);
+        sqlite3 *db;
+        CHECK_EQ(cb_onelibrary_open_plain(plain, pn, &db), 0);
+        free(plain);
+        uint64_t id1 = track_named(&lib, "one.flac")->id;
+        /* A track only this exportLibrary.db knows: its metadata comes
+         * off its content row and the artist table, and it is not in
+         * this library. */
+        char *sql = cb_asprintf(
+            "INSERT INTO artist VALUES (700, 'Extra Artist', 'extra artist');"
+            "INSERT INTO content VALUES (900000001, 'Extra Title', NULL, NULL, 1300, 212, NULL, NULL, "
+            "700, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, "
+            "'track/EXTRA001.flac', 'EXTRA001.flac', 0, 5, NULL, NULL, NULL, NULL, 0, 0, 0, NULL, 900000001, "
+            "900000001, 'track/EXTRA001.FLAC/ANLZ0000.DAT', 0, 0, 0, 0, 0, 0);"
+            "INSERT INTO history VALUES (7, 0, 'HISTORY 007', 0, 0);"
+            "INSERT INTO history_content VALUES (7, %llu, 1), (7, 900000001, 2);",
+            (unsigned long long)id1);
+        CHECK_EQ(sqlite3_exec(db, sql, NULL, NULL, NULL), SQLITE_OK);
+        free(sql);
+        sqlite3_int64 sz;
+        unsigned char *img = sqlite3_serialize(db, "main", &sz, 0);
+        sqlite3_close(db);
+        CHECK(img != NULL);
+        uint8_t *enc;
+        size_t en;
+        CHECK_EQ(cb_sqlcipher_encrypt(img, (size_t)sz, cb_onelibrary_passphrase, NULL, &enc, &en), 0);
+        sqlite3_free(img);
+        char *p = cb_stick_file(stick, "/PIONEER/rekordbox/exportLibrary.db");
+        CHECK_EQ(cb_file_write_atomic(p, enc, en), 0);
+        free(p);
+        free(enc);
+
+        CBStickState s;
+        CHECK_EQ(cb_stick_read(&lib, stick, &s), 0);
+        /* The export.pdb's four (the last export rebuilt the OneLibrary
+         * from the library, four's pruned, and its content rows dedup
+         * against the pdb's by path), and the OneLibrary's extra one. */
+        CHECK_EQ(s.nb_meta, 5);
+        const CBStickMeta *x = cb_stick_meta(&s, 900000001);
+        CHECK(x && !strcmp(x->title, "Extra Title") && !strcmp(x->artist, "Extra Artist") &&
+              !strcmp(x->path, "track/EXTRA001.flac") && x->duration == 212);
+        const CBTrack *t1 = track_named(&lib, "one.flac");
+        const CBStickMeta *m1 = cb_stick_meta(&s, id1);
+        CHECK(m1 && t1 && !strcmp(m1->title, t1->meta.title) &&
+              !strcmp(m1->artist, t1->meta.artist) && m1->duration > 0);
+        CHECK(cb_stick_meta(&s, 424242) == NULL);
+        /* The stick's history: the OneLibrary's session, in the order
+         * played; its second entry a track not in this library. */
+        CHECK_EQ(s.nb_hist, 1);
+        const CBHistList *h7 = NULL;
+        for (int i = 0; i < s.nb_hist; i++)
+            if (!strcmp(s.hist[i].name, "HISTORY 007"))
+                h7 = &s.hist[i];
+        CHECK(h7 && h7->source == 'o' && h7->nb == 2 && h7->track_ids[0] == id1 &&
+              h7->track_ids[1] == 900000001);
+        /* The export's playlists, the folder first, the entries in the
+         * library's order (four's removed before the last export). */
+        CHECK_EQ(s.nb_playlists, 3);
+        const CBStickPlaylist *pk = NULL, *set = NULL, *pt = NULL;
+        for (int i = 0; i < s.nb_playlists; i++) {
+            if (!strcmp(s.playlists[i].name, "Peak"))
+                pk = &s.playlists[i];
+            else if (!strcmp(s.playlists[i].name, "Set"))
+                set = &s.playlists[i];
+            else if (!strcmp(s.playlists[i].name, "Peak time"))
+                pt = &s.playlists[i];
+        }
+        CHECK(pk && set && pt);
+        CHECK(pk && pk->is_folder && pk->parent_id == 0 && pk->nb == 0);
+        CHECK(set && !set->is_folder && set->parent_id == 0 && set->nb == 2 &&
+              set->track_ids[0] == track_named(&lib, "two.mp3")->id &&
+              set->track_ids[1] == id1);
+        CHECK(pt && !pt->is_folder && pt->parent_id == pk->id && pt->nb == 2 &&
+              pt->track_ids[0] == track_named(&lib, "three.wav")->id &&
+              pt->track_ids[1] == track_named(&lib, "five.opus")->id);
+        cb_stick_state_free(&s);
+    }
+
     test_formats(&lib);
     test_gain(&lib);
 

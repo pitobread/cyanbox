@@ -706,14 +706,6 @@ int cb_sync_record_read(const char *mount, CBSyncRecord *r)
 
 /* ------------------------------------------------------------ the read */
 
-typedef struct HistList {
-    char      source;            /* 'p' export.pdb, 'o' exportLibrary.db */
-    uint32_t  id;
-    char     *name;
-    uint32_t *track_ids;
-    int       nb;
-} HistList;
-
 typedef struct StickTrack {
     CBStickCue *cues;
     int         nb;
@@ -723,8 +715,6 @@ struct CBStickPriv {
     CBSyncRecord record;
     bool         has_record;
     StickTrack  *cues;           /* parallel to CBStickState.tracks */
-    HistList    *hist;
-    int          nb_hist;
     struct { char name[24]; uint8_t *data; size_t size; } files[4];
     int          nb_files;
     char         stick_key[40];  /* the record's uuid, or the stick's label */
@@ -740,6 +730,22 @@ void cb_stick_state_free(CBStickState *s)
     for (int i = 0; i < s->nb_plays; i++)
         free(s->plays[i].label);
     free(s->plays);
+    for (int i = 0; i < s->nb_meta; i++) {
+        free(s->meta[i].title);
+        free(s->meta[i].artist);
+        free(s->meta[i].path);
+    }
+    free(s->meta);
+    for (int i = 0; i < s->nb_playlists; i++) {
+        free(s->playlists[i].name);
+        free(s->playlists[i].track_ids);
+    }
+    free(s->playlists);
+    for (int i = 0; i < s->nb_hist; i++) {
+        free(s->hist[i].name);
+        free(s->hist[i].track_ids);
+    }
+    free(s->hist);
     cb_kv_free(s->settings, s->nb_settings);
     free(s->mount);
     struct CBStickPriv *p = s->priv;
@@ -748,11 +754,6 @@ void cb_stick_state_free(CBStickState *s)
         for (int i = 0; i < s->nb_track_states; i++)
             free(p->cues[i].cues);
         free(p->cues);
-        for (int i = 0; i < p->nb_hist; i++) {
-            free(p->hist[i].name);
-            free(p->hist[i].track_ids);
-        }
-        free(p->hist);
         for (int i = 0; i < p->nb_files; i++)
             free(p->files[i].data);
         free(p);
@@ -912,24 +913,39 @@ out:
 typedef struct StickRow {
     uint64_t id;
     char    *path, *anlz;
+    char    *title, *artist;   /* the stick's own databases' display names */
+    int      duration;         /* seconds, 0 when unknown */
 } StickRow;
 
 static int onelibrary_rows(sqlite3 *db, CBArray *rows, CBArray *hist)
 {
     sqlite3_stmt *st;
-    const char *sql = "SELECT content_id, path, analysisDataFilePath FROM content ORDER BY content_id";
+    /* The artist lives in its own table (the content row holds its id
+     * only); the LEFT JOIN keeps the tracks that have none. */
+    const char *sql =
+        "SELECT c.content_id, c.path, c.analysisDataFilePath, c.title, c.length, a.name "
+        "FROM content c LEFT JOIN artist a ON a.artist_id = c.artist_id_artist "
+        "ORDER BY c.content_id";
     if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK) {
         while (sqlite3_step(st) == SQLITE_ROW) {
             const char *p = (const char *)sqlite3_column_text(st, 1);
             const char *a = (const char *)sqlite3_column_text(st, 2);
+            const char *t = (const char *)sqlite3_column_text(st, 3);
+            const char *ar = (const char *)sqlite3_column_text(st, 5);
             StickRow r = {
-                .id   = (uint64_t)sqlite3_column_int64(st, 0),
-                .path = cb_strdup(p ? p : ""),
-                .anlz = cb_strdup(a ? a : ""),
+                .id       = (uint64_t)sqlite3_column_int64(st, 0),
+                .path     = cb_strdup(p ? p : ""),
+                .anlz     = cb_strdup(a ? a : ""),
+                .title    = cb_strdup(t ? t : ""),
+                .artist   = cb_strdup(ar ? ar : ""),
+                .duration = (int)sqlite3_column_int(st, 4),
             };
-            if (!rows || !r.path || !r.anlz || !cb_array_push(rows, &r)) {
+            if (!rows || !r.path || !r.anlz || !r.title || !r.artist ||
+                !cb_array_push(rows, &r)) {
                 free(r.path);
                 free(r.anlz);
+                free(r.title);
+                free(r.artist);
             }
         }
         sqlite3_finalize(st);
@@ -961,7 +977,7 @@ static int onelibrary_rows(sqlite3 *db, CBArray *rows, CBArray *hist)
     }
     while (sqlite3_step(st) == SQLITE_ROW) {
         const char *name = (const char *)sqlite3_column_text(st, 1);
-        HistList h = {
+        CBHistList h = {
             .source = 'o',
             .id     = (uint32_t)sqlite3_column_int64(st, 0),
             .name   = cb_strdup(name ? name : ""),
@@ -1004,6 +1020,27 @@ static int cmp_u64(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+static int cmp_meta(const void *a, const void *b)
+{
+    const CBStickMeta *x = a, *y = b;
+    return x->stick_id < y->stick_id ? -1 : x->stick_id > y->stick_id;
+}
+
+const CBStickMeta *cb_stick_meta(const CBStickState *s, uint64_t stick_id)
+{
+    size_t lo = 0, hi = (size_t)s->nb_meta;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (s->meta[mid].stick_id < stick_id)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo < (size_t)s->nb_meta && s->meta[lo].stick_id == stick_id)
+        return s->meta + lo;
+    return NULL;
+}
+
 int cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out)
 {
     *out = (CBStickState) { 0 };
@@ -1019,7 +1056,7 @@ int cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out)
     int ret = 0;
     CBArray rows, hist, states, plays, settings;
     cb_array_init(&rows, sizeof(StickRow));
-    cb_array_init(&hist, sizeof(HistList));
+    cb_array_init(&hist, sizeof(CBHistList));
     cb_array_init(&states, sizeof(out->tracks[0]));
     cb_array_init(&plays, sizeof(out->plays[0]));
     cb_array_init(&settings, sizeof(CBKv));
@@ -1027,6 +1064,7 @@ int cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out)
     int nb_cues = 0;
     char **pdb_paths = NULL;
     uint64_t *ids = NULL;
+    CBStickMeta *meta = NULL;
     int root = cb_stick_root(mount);
     if (root < 0) {
         ret = root;
@@ -1052,15 +1090,41 @@ int cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out)
         if (cb_pdb_read(data, size, &pdb) >= 0) {
             for (int i = 0; i < pdb.nb_tracks; i++) {
                 StickRow r = {
-                    .id   = pdb.tracks[i].id,
-                    .path = pdb.tracks[i].path,
-                    .anlz = pdb.tracks[i].anlz_path,
+                    .id       = pdb.tracks[i].id,
+                    .path     = pdb.tracks[i].path,
+                    .anlz     = pdb.tracks[i].anlz_path,
+                    .title    = pdb.tracks[i].title,
+                    .artist   = pdb.tracks[i].artist,
+                    .duration = pdb.tracks[i].duration,
                 };
                 pdb.tracks[i].path = pdb.tracks[i].anlz_path = NULL;
+                pdb.tracks[i].title = pdb.tracks[i].artist = NULL;
                 if (!cb_array_push(&rows, &r)) {
                     free(r.path);
                     free(r.anlz);
+                    free(r.title);
+                    free(r.artist);
                 }
+            }
+            /* The stick's playlist tree (the dialog shows it read-only and
+             * can import a playlist into the library): the names and id
+             * arrays are taken over, the rest freed with the pdb. */
+            if (pdb.nb_playlists &&
+                (out->playlists = calloc((size_t)pdb.nb_playlists, sizeof(*out->playlists)))) {
+                for (int i = 0; i < pdb.nb_playlists; i++) {
+                    out->playlists[i] = (CBStickPlaylist) {
+                        .id        = pdb.playlists[i].id,
+                        .parent_id = pdb.playlists[i].parent_id,
+                        .is_folder = pdb.playlists[i].is_folder,
+                        .name      = pdb.playlists[i].name,
+                        .track_ids = pdb.playlists[i].track_ids,
+                        .nb        = pdb.playlists[i].nb,
+                    };
+                    pdb.playlists[i].name = NULL;
+                    pdb.playlists[i].track_ids = NULL;
+                }
+                out->nb_playlists = pdb.nb_playlists;
+                pdb.nb_playlists = 0;
             }
             cb_pdb_free(&pdb);
         }
@@ -1069,7 +1133,7 @@ int cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out)
         int nh;
         if (cb_pdb_history_lists(data, size, &hl, &nh) >= 0) {
             for (int i = 0; i < nh; i++) {
-                HistList h = {
+                CBHistList h = {
                     .source    = 'p',
                     .id        = hl[i].id,
                     .name      = hl[i].name,
@@ -1117,6 +1181,8 @@ int cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out)
                     if (dup || !cb_array_push(&rows, m)) {
                         free(m->path);
                         free(m->anlz);
+                        free(m->title);
+                        free(m->artist);
                     }
                 }
                 free(pdb_paths);
@@ -1132,6 +1198,55 @@ int cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out)
     if (ret < 0)
         goto fail;
     out->nb_tracks = (int)rows.nb;
+
+    /* Every stick track's display metadata, one entry per stick id, sorted
+     * for cb_stick_meta: the dialog's history and playlist sections read
+     * the names from it when a track is not in this library. */
+    meta = malloc(CB_MAX(rows.nb, 1) * sizeof(*meta));
+    if (!meta) {
+        ret = CB_ERROR(ENOMEM);
+        goto fail;
+    }
+    for (size_t i = 0; i < rows.nb; i++) {
+        const StickRow *r = cb_array_at(&rows, i);
+        meta[i] = (CBStickMeta) {
+            .stick_id = r->id,
+            .title    = cb_strdup(r->title ? r->title : ""),
+            .artist   = cb_strdup(r->artist ? r->artist : ""),
+            .path     = cb_strdup(r->path ? r->path : ""),
+            .duration = r->duration,
+        };
+        if (!meta[i].title || !meta[i].artist || !meta[i].path) {
+            for (size_t m = i; m >= 0; m--) {
+                free(meta[m].title);
+                free(meta[m].artist);
+                free(meta[m].path);
+            }
+            free(meta);
+            meta = NULL;
+            ret = CB_ERROR(ENOMEM);
+            goto fail;
+        }
+    }
+    if (rows.nb) {
+        qsort(meta, rows.nb, sizeof(*meta), cmp_meta);
+        size_t n = 1;
+        for (size_t i = 1; i < rows.nb; i++) {
+            if (meta[i].stick_id == meta[n - 1].stick_id) {
+                free(meta[i].title);
+                free(meta[i].artist);
+                free(meta[i].path);
+            } else {
+                meta[n] = meta[i];
+                n++;
+            }
+        }
+        out->meta = meta;
+        out->nb_meta = (int)n;
+    } else {
+        free(meta);
+    }
+    meta = NULL;
 
     cues = calloc(CB_MAX(rows.nb, 1), sizeof(*cues));
     if (!cues) {
@@ -1192,7 +1307,7 @@ int cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out)
     if (states.nb)
         qsort(ids, states.nb, sizeof(*ids), cmp_u64);
     for (size_t i = 0; i < hist.nb; i++) {
-        HistList *h = cb_array_at(&hist, i);
+        CBHistList *h = cb_array_at(&hist, i);
         for (int k = 0; k < h->nb; k++) {
             uint64_t id = h->track_ids[k];
             if (!states.nb || !bsearch(&id, ids, states.nb, sizeof(*ids), cmp_u64))
@@ -1259,8 +1374,8 @@ int cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out)
     settings.nb = 0;
     p->cues = cues;
     cues = NULL;
-    p->hist = hist.data;
-    p->nb_hist = (int)hist.nb;
+    out->hist = hist.data;
+    out->nb_hist = (int)hist.nb;
     hist.data = NULL;
     hist.nb = 0;
 
@@ -1269,10 +1384,14 @@ fail:
         StickRow *r = cb_array_at(&rows, i);
         free(r->path);
         free(r->anlz);
+        free(r->title);
+        free(r->artist);
     }
     cb_array_free(&rows);
+    /* meta is either handed to out (and nulled) or already freed. */
+    free(meta);
     for (size_t i = 0; i < hist.nb; i++) {
-        HistList *h = cb_array_at(&hist, i);
+        CBHistList *h = cb_array_at(&hist, i);
         free(h->name);
         free(h->track_ids);
     }
@@ -1427,7 +1546,7 @@ static int cue_items(const CBLibrary *lib, const CBStickState *s, int k, CBArray
     return ret;
 }
 
-static uint32_t history_crc(const HistList *h, int count)
+static uint32_t history_crc(const CBHistList *h, int count)
 {
     uint32_t crc = 0;
     for (int i = 0; i < count && i < h->nb; i++) {
@@ -1485,8 +1604,8 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
         free(pl);
         return ret;
     }
-    for (int i = 0; i < p->nb_hist; i++) {
-        const HistList *h = &p->hist[i];
+    for (int i = 0; i < s->nb_hist; i++) {
+        const CBHistList *h = &s->hist[i];
         char key[48];
         snprintf(key, sizeof(key), "sync.history.%.16s.%c%u", p->stick_key, h->source, h->id);
         int count = 0, nf = 0;
@@ -1597,8 +1716,8 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
 static int play_items(const CBLibrary *lib, const CBStickState *s, CBArray *items)
 {
     const struct CBStickPriv *p = s->priv;
-    for (int i = 0; i < p->nb_hist; i++) {
-        const HistList *h = &p->hist[i];
+    for (int i = 0; i < s->nb_hist; i++) {
+        const CBHistList *h = &s->hist[i];
         char key[48];
         snprintf(key, sizeof(key), "sync.history.%.16s.%c%u", p->stick_key, h->source, h->id);
         /* Entries a previous pull applied (same list, same leading tracks). */
