@@ -1361,6 +1361,28 @@ static const char *sync_kind_name(int k)
     }
 }
 
+/* A stick content id's display name: the library's track when the id
+ * matches it (this library's stick), the stick's carried metadata
+ * otherwise, the bare id for neither. */
+static const char *ui_stick_track_name(CBApp *app, const CBStickState *s, uint32_t id, char *buf, size_t n)
+{
+    CBTrack *t = cb_library_find_id(&app->lib, id);
+    if (t) {
+        cb_track_display(t, buf, n);
+        return buf;
+    }
+    const CBStickMeta *m = cb_stick_meta(s, id);
+    if (m && (m->title[0] || m->artist[0])) {
+        if (m->title[0] && m->artist[0])
+            snprintf(buf, n, "%s - %s", m->artist, m->title);
+        else
+            snprintf(buf, n, "%s", m->title[0] ? m->title : m->artist);
+        return buf;
+    }
+    snprintf(buf, n, "stick track %u", id);
+    return buf;
+}
+
 static void sync_detail(const CBSyncItem *it, char *buf, size_t size)
 {
     char t[32], len[32] = "";
@@ -1616,6 +1638,100 @@ static void sync_dialog(UiState *ui)
                 }
                 ImGui::EndTable();
             }
+        }
+        /* The stick's own playlists (export.pdb's tree): shown as they
+         * stand, and a playlist whose tracks are in the library imports
+         * them into the root's same-named playlist, or a new one. */
+        if (s.nb_playlists > 0) {
+            ImGui::Spacing();
+            ImGui::SeparatorText("Playlists on the stick");
+            for (int i = 0; i < s.nb_playlists; i++) {
+                CBStickPlaylist *pl = &s.playlists[i];
+                int depth = 0;
+                uint32_t pid = pl->parent_id;
+                while (pid && depth < 8) {
+                    bool down = false;
+                    for (int k = 0; k < s.nb_playlists; k++)
+                        if (s.playlists[k].id == pid) {
+                            pid = s.playlists[k].parent_id;
+                            down = true;
+                            break;
+                        }
+                    if (!down)
+                        break;
+                    depth++;
+                }
+                ImGui::Indent(PX(14) * depth);
+                if (pl->is_folder) {
+                    ImGui::BulletText("%s", pl->name);
+                } else {
+                    int linked = 0;
+                    for (int k = 0; k < pl->nb; k++)
+                        if (cb_library_find_id(&app->lib, pl->track_ids[k]))
+                            linked++;
+                    ImGui::TextUnformatted(pl->name);
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("(%d track%s, %d in the library)",
+                                        pl->nb, pl->nb == 1 ? "" : "s", linked);
+                    if (linked > 0) {
+                        ImGui::SameLine();
+                        ImGui::PushID(i);
+                        if (ImGui::SmallButton("Import")) {
+                            int added = cb_library_import_playlist(&app->lib, pl->name,
+                                                                   pl->track_ids, pl->nb);
+                            cb_app_set_status(app, "Imported %d track%s into the playlist \"%s\"",
+                                              added, added == 1 ? "" : "s", pl->name);
+                            cb_app_rebuild_rows(app);
+                        }
+                        ImGui::PopID();
+                    }
+                }
+                ImGui::Unindent(PX(14) * depth);
+            }
+        }
+        /* The stick's history sessions, in the order played: the entries
+         * that are in the library by their names, the rest as the stick
+         * carries them (read-only; the sync items above pull the linked
+         * plays). */
+        if (s.nb_hist > 0) {
+            ImGui::Spacing();
+            ImGui::SeparatorText("History on the stick");
+            ImGui::BeginDisabled();
+            ImGuiTableFlags tf = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
+                                 ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable;
+            if (ImGui::BeginTable("##stichist", 3, tf, ImVec2(0, PX(160)))) {
+                ImGui::TableSetupColumn("Session", ImGuiTableColumnFlags_WidthFixed, PX(170));
+                ImGui::TableSetupColumn("Track", ImGuiTableColumnFlags_WidthStretch, 2);
+                ImGui::TableSetupColumn("In the library", ImGuiTableColumnFlags_WidthFixed, PX(110));
+                ImGui::TableHeadersRow();
+                for (int i = 0; i < s.nb_hist; i++) {
+                    CBHistList *h = &s.hist[i];
+                    for (int k = 0; k < h->nb; k++) {
+                        ImGui::TableNextRow();
+                        if (k == 0)
+                            ImGui::TableSetColumnIndex(0), ImGui::TextUnformatted(h->name);
+                        else
+                            ImGui::TableSetColumnIndex(0), ImGui::Dummy(ImVec2(0, 0));
+                        ImGui::TableSetColumnIndex(1);
+                        char name[256];
+                        ImGui::TextUnformatted(ui_stick_track_name(app, &s, h->track_ids[k], name, sizeof(name)));
+                        ImGui::TableSetColumnIndex(2);
+                        if (cb_library_find_id(&app->lib, h->track_ids[k]))
+                            ImGui::TextUnformatted("yes");
+                        else
+                            ImGui::TextDisabled("no");
+                    }
+                    if (h->nb == 0) {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::TextUnformatted(h->name);
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::TextDisabled("(empty)");
+                    }
+                }
+                ImGui::EndTable();
+            }
+            ImGui::EndDisabled();
         }
         ImGui::BeginDisabled(accepted == 0);
         if (ImGui::Button("Apply", ImVec2(PX(120), PX(28)))) {
