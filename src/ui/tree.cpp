@@ -940,12 +940,14 @@ static void tree_nodes(UiState *ui)
                 }
                 node_label(ui, ImVec2(sa.x + ImGui::GetTreeNodeToLabelSpacing() - PX(14), sa.y),
                            sb, 6, name, count, ss);
+                ImGui::PushID(name);
                 if (ImGui::BeginPopupContextItem("##history_session_menu",
                                                  ImGuiPopupFlags_MouseButtonRight)) {
                     if (ImGui::MenuItem("Save as text..."))
                         ui_open_save_history(ui, name);
                     ImGui::EndPopup();
                 }
+                ImGui::PopID();
             }
             ImGui::TreePop();
         }
