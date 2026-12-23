@@ -7,11 +7,13 @@
  *   analysis.bpm_min  analysis.bpm_max  analysis.snap_bpm  analysis.auto_cues
  *   analysis.allow_sections  analysis.what
  *   import.comment                 take the file's comment tag on import
+ *   wildchild.enabled              process a track's file when it is imported
+ *   wildchild.preset               which: balanced, festival or big-boost
  *                                  (default false: the comment field is the
  *                                  user's and starts empty)
  *   export.key_notation  export.pdb  export.onelibrary
- *   export.format                  the stick's audio: flac (the default), wav
- *                                  or mp3 (cyanbox/export.h CBStickFormat)
+ *   export.format                  the stick's audio: flac (the default), wav,
+ *                                  mp3 or aiff (cyanbox/export.h CBStickFormat)
  *   export.device_name
  *   export.background_color        the players' background for the stick's
  *                                  library: default or one of the eight
@@ -27,6 +29,7 @@
  *                                  picks a track's colour by (cyanbox/ml.h);
  *                                  unset: CB_TRACK_VIBE_* (cyanbox/colors.h)
  *   ui.detail_bars  ui.phrase_bars   ui.split_player  ui.split_tree  ui.traffic_light
+ *   ui.info_collapsed              the INFO panel tucked into its strip
  *
  * Booleans are "true"/"false", numbers their shortest exact decimal form,
  * analysis.what the names `cyanbox analyze --what` takes ("beats,key,waves").
@@ -64,9 +67,13 @@ void cb_config_defaults(CBConfig *c)
         .beatthis_batch    = 1,
         .allow_sections    = true,
         .analyse_what      = CB_ANALYSE_ALL,
+        .wildchild_enabled = false,
+        .wildchild_preset  = 0,
         .key_notation      = "classic",
         .export_pdb        = true,
         .export_onelibrary = true,
+        .export_gain       = false,
+        .export_gain_preset = 0,
         .traffic_light     = "related3",
         .detail_bars       = 12,
         .phrase_bars       = 4,
@@ -284,6 +291,8 @@ typedef enum Kind {
     K_BOOL, K_BPM, K_WHAT, K_NOTATION, K_TEXT, K_VIBE, K_TRAFFIC, K_BARS, K_PHRASE, K_BATCH, K_SPLIT,
     K_BACKGROUND,
     K_FORMAT,
+    K_GRID_LOCK,
+    K_WC_PRESET,
 } Kind;
 
 /* export.background_color's values, by id: cyanbox/colors.h's order (the
@@ -298,16 +307,23 @@ static const struct {
 } known_keys[] = {
     { "analysis.bpm_min",        K_BPM },
     { "analysis.bpm_max",        K_BPM },
+    { "analysis.grid_lock",      K_GRID_LOCK },
+    { "analysis.grid_lock_min",  K_BPM },
+    { "analysis.grid_lock_max",  K_BPM },
     { "analysis.snap_bpm",       K_BOOL },
     { "analysis.auto_cues",      K_BOOL },
     { "analysis.beatthis_batch", K_BATCH },
     { "analysis.allow_sections", K_BOOL },
     { "analysis.what",           K_WHAT },
     { "import.comment",          K_BOOL },
+    { "wildchild.enabled",       K_BOOL },
+    { "wildchild.preset",        K_WC_PRESET },
     { "export.key_notation",     K_NOTATION },
     { "export.pdb",              K_BOOL },
     { "export.onelibrary",       K_BOOL },
     { "export.format",           K_FORMAT },
+    { "export.gain",             K_BOOL },
+    { "export.gain_preset",      K_WC_PRESET },
     { "export.device_name",      K_TEXT },
     { "export.background_color", K_BACKGROUND },
     { "audio.sink",              K_TEXT },
@@ -321,6 +337,7 @@ static const struct {
     { "ui.phrase_bars",          K_PHRASE },
     { "ui.split_player",         K_SPLIT },
     { "ui.split_tree",           K_SPLIT },
+    { "ui.info_collapsed",       K_BOOL },
 };
 
 static int key_kind(const char *key)
@@ -338,14 +355,24 @@ static bool *bool_field(CBConfig *c, const char *key)
            !strcmp(key, "analysis.auto_cues")      ? &c->auto_cues :
            !strcmp(key, "analysis.allow_sections") ? &c->allow_sections :
            !strcmp(key, "import.comment")          ? &c->import_comment :
-           !strcmp(key, "export.pdb")              ? &c->export_pdb : &c->export_onelibrary;
+           !strcmp(key, "wildchild.enabled")       ? &c->wildchild_enabled :
+           !strcmp(key, "ui.info_collapsed")       ? &c->info_collapsed :
+           !strcmp(key, "export.pdb")              ? &c->export_pdb :
+           !strcmp(key, "export.gain")             ? &c->export_gain : &c->export_onelibrary;
 }
 
 #define STR_(x) #x
 #define STR(x) STR_(x)
 
 /* export.format's values, by CBStickFormat (cyanbox/export.h). */
-static const char *const format_names[] = { "flac", "wav", "mp3" };
+static const char *const format_names[] = { "flac", "wav", "mp3", "aiff" };
+
+/* analysis.grid_lock's values, by CBConfig.grid_lock. */
+static const char *const grid_lock_names[] = { "off", "always", "auto" };
+
+/* wildchild.preset's values, by CBConfig.wildchild_preset (the preset's
+ * name, cb_wildchild_preset_name). */
+static const char *const wc_preset_names[] = { "balanced", "festival", "big-boost" };
 
 const char *cb_config_takes(const char *key)
 {
@@ -363,7 +390,9 @@ const char *cb_config_takes(const char *key)
     case K_SPLIT:    return "a position, 0 or more (0: the default)";
     case K_BACKGROUND:
         return "default, pink, red, orange, yellow, green, aqua, blue or purple";
-    case K_FORMAT:   return "flac, wav or mp3";
+    case K_FORMAT:   return "flac, wav, mp3 or aiff";
+    case K_GRID_LOCK: return "off, always or auto";
+    case K_WC_PRESET: return "balanced, festival or big-boost";
     default:         return NULL;
     }
 }
@@ -393,7 +422,24 @@ int cb_config_set(CBConfig *c, const char *key, const char *value)
             return CB_ERROR(EINVAL);
         if (reset)
             d = 0.0;
-        *(!strcmp(key, "analysis.bpm_min") ? &c->bpm_min : &c->bpm_max) = d;
+        if (!strcmp(key, "analysis.bpm_min"))
+            c->bpm_min = d;
+        else if (!strcmp(key, "analysis.bpm_max"))
+            c->bpm_max = d;
+        else if (!strcmp(key, "analysis.grid_lock_min"))
+            c->grid_lock_min = d;
+        else
+            c->grid_lock_max = d;
+        return 0;
+    case K_GRID_LOCK:
+        for (int i = 0; !reset && i < (int)CB_ARRAY_ELEMS(grid_lock_names); i++)
+            if (!strcmp(value, grid_lock_names[i])) {
+                c->grid_lock = i;
+                return 0;
+            }
+        if (!reset)
+            return CB_ERROR(EINVAL);
+        c->grid_lock = 0;
         return 0;
     case K_WHAT:
         if (!reset && !parse_what(value, &what))
@@ -410,6 +456,21 @@ int cb_config_set(CBConfig *c, const char *key, const char *value)
             return CB_ERROR(EINVAL);
         c->export_format = def.export_format;
         return 0;
+    case K_WC_PRESET: {
+        /* wildchild.preset (the Condition action's) and export.gain_preset
+         * (the export's gain pass) share the preset's words. */
+        int *dst = !strcmp(key, "export.gain_preset") ? &c->export_gain_preset : &c->wildchild_preset;
+        int def_v = !strcmp(key, "export.gain_preset") ? def.export_gain_preset : def.wildchild_preset;
+        for (int i = 0; !reset && i < (int)CB_ARRAY_ELEMS(wc_preset_names); i++)
+            if (!strcmp(value, wc_preset_names[i])) {
+                *dst = i;
+                return 0;
+            }
+        if (!reset)
+            return CB_ERROR(EINVAL);
+        *dst = def_v;
+        return 0;
+    }
     case K_NOTATION:
         if (!reset && strcmp(value, "classic") && strcmp(value, "camelot") && strcmp(value, "open"))
             return CB_ERROR(EINVAL);
@@ -606,23 +667,32 @@ int cb_library_config_save(CBLibrary *lib)
 {
     const CBConfig *c = &lib->cfg;
     char bpm_min[32], bpm_max[32], what[32], bars[32], phrase[32], split_p[32], split_t[32],
-         bt_batch[32];
+         bt_batch[32], lock_min[32], lock_max[32];
     const struct {
         const char *key, *value;
     } rows[] = {
         { "analysis.bpm_min",        cb_core_fmt_double(c->bpm_min, bpm_min, sizeof(bpm_min)) },
         { "analysis.bpm_max",        cb_core_fmt_double(c->bpm_max, bpm_max, sizeof(bpm_max)) },
+        { "analysis.grid_lock",      grid_lock_names[CB_CLAMP(c->grid_lock, 0, 2)] },
+        { "analysis.grid_lock_min",  cb_core_fmt_double(c->grid_lock_min, lock_min, sizeof(lock_min)) },
+        { "analysis.grid_lock_max",  cb_core_fmt_double(c->grid_lock_max, lock_max, sizeof(lock_max)) },
         { "analysis.snap_bpm",       c->snap_bpm ? "true" : "false" },
         { "analysis.auto_cues",      c->auto_cues ? "true" : "false" },
         { "analysis.allow_sections", c->allow_sections ? "true" : "false" },
         { "analysis.what",           fmt_what(c->analyse_what, what, sizeof(what)) },
         { "analysis.beatthis_batch", cb_core_fmt_double(CB_CLAMP(c->beatthis_batch, 1, 4), bt_batch, sizeof(bt_batch)) },
         { "import.comment",          c->import_comment ? "true" : "false" },
+        { "wildchild.enabled",       c->wildchild_enabled ? "true" : "false" },
+        { "wildchild.preset",
+          wc_preset_names[CB_CLAMP(c->wildchild_preset, 0, (int)CB_ARRAY_ELEMS(wc_preset_names) - 1)] },
         { "export.key_notation",     c->key_notation },
         { "export.pdb",              c->export_pdb ? "true" : "false" },
         { "export.onelibrary",       c->export_onelibrary ? "true" : "false" },
         { "export.format",
           format_names[CB_CLAMP(c->export_format, 0, (int)CB_ARRAY_ELEMS(format_names) - 1)] },
+        { "export.gain",             c->export_gain ? "true" : "false" },
+        { "export.gain_preset",
+          wc_preset_names[CB_CLAMP(c->export_gain_preset, 0, (int)CB_ARRAY_ELEMS(wc_preset_names) - 1)] },
         { "export.device_name",      c->device_name },
         { "export.background_color",
           background_names[CB_CLAMP(c->background_color, 0, CB_TRACK_COLORS)] },
@@ -633,6 +703,7 @@ int cb_library_config_save(CBLibrary *lib)
         { "ui.phrase_bars",          cb_core_fmt_double(c->phrase_bars, phrase, sizeof(phrase)) },
         { "ui.split_player",         cb_core_fmt_double(c->split_player, split_p, sizeof(split_p)) },
         { "ui.split_tree",           cb_core_fmt_double(c->split_tree, split_t, sizeof(split_t)) },
+        { "ui.info_collapsed",       c->info_collapsed ? "true" : "false" },
     };
 
     int ret = cb_db_begin(lib->db);

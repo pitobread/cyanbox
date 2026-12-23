@@ -13,7 +13,9 @@ deck, no sync and no mixer.
 
 Dark theme, no decorations at all: the window is borderless, which on
 Wayland asks for client-side decoration and draws none, so sway and the
-like draw no title bar either. Default
+like draw no title bar either; the menu bar's right edge carries the
+window's own controls — minimize, maximize (restore while maximized), and
+exit. Default
 1600×900, everything resizes. Three bands, top to bottom:
 
 ```
@@ -35,8 +37,10 @@ overview gave up, went to the detail waveform. Whatever the
 player has beyond its fixed rows goes to the detail waveform. The deck
 band / browser split and the tree / table split are draggable (ImGui
 splitters) and remembered in the library's `ui.split_player` and
-`ui.split_tree` settings. The info panel is always shown, 260 wide, right
-of the table.
+`ui.split_tree` settings. The info panel is 260 wide, right of the table;
+its header's chevron tucks it into a slim strip at the right edge
+(`ui.info_collapsed`, the table taking the room), and the strip's chevron
+opens it again.
 
 Colours (ImGui style): window background `#121212`, panels `#1E1E1E`,
 raised buttons `#2B2B2B`, text `#E6E6E6`, dim text `#8A8A8A`, accent (the
@@ -82,8 +86,8 @@ The full width of the window. Rows, top to bottom:
    Phrase markers, `ui.phrase_bars`, default 4 bars; 0 off): a faint red
    `#E83A30` at 50 % line at the start of every N bars from bar 1 (the
    grid's first downbeat), the track's big structure (the drops, the
-   sections) at a glance. `SET BAR 1` in the grid strip moves bar 1 (and
-   with it the markers) to the beat at the playhead.
+   sections) at a glance; `SET DOWNBEAT` moves bar 1 (and with it the
+   markers) to the beat at the playhead.
 3. **Detail waveform** (220 at the player's natural height; it takes all
    the height the player has beyond its other rows): the detail tag
    (PWV7/PWV3/PWV5) scrolling under a fixed playhead (2 px, white, with a
@@ -200,16 +204,14 @@ The full width of the window. Rows, top to bottom:
    by the `GRID` button in the title row): BPM field (editable, Enter applies to the section under
    the playhead), `TAP` (tap tempo: ≥ 4 taps set the BPM, the first tap the
    downbeat if `SET` is then pressed), `◄ ►` nudge the grid ±5 ms (shift:
-   ±1 ms), `SET DOWNBEAT` (the nearest beat becomes beat 1), `SET BAR 1`
-   (the nearest beat becomes bar 1: the grid starts on it, the off-grid
-   intro before it cut off, RE-ANALYSE restores it), `SPLIT` (a new
-   section at the nearest beat), `MERGE` (remove the boundary nearest the
-   playhead), `×2`, `÷2` (double/halve the BPM of the section), `LOCK`
+   ±1 ms), `SET DOWNBEAT` (the nearest beat becomes beat 1), `SPLIT` (a
+   new section at the nearest beat), `MERGE` (remove the boundary nearest
+   the playhead), `×2`, `÷2` (double/halve the BPM of the section), `LOCK`
    (grid_locked toggle), `RE-ANALYSE`. Every change goes through
    `cb_ctl_grid_changed` and is saved at once. Cues set in bars follow
-   edits that move the grid (a shift, a tempo change); SET DOWNBEAT and
-   SET BAR 1 only renumber, so they re-express the cues' beat positions
-   without moving them off their times.
+   edits that move the grid (a shift, a tempo change); SET DOWNBEAT only
+   renumbers, so it re-expresses the cues' beat positions without moving
+   them off their times.
    The note at the strip's right end says `N sections · confidence` or,
    for a dynamic grid, `dynamic grid, N beats · confidence`.
 
@@ -329,13 +331,20 @@ order, viewed and played through as an album is), with `--pro-link`
 link, docs/LINK.md: the tracks collected with TAG TRACK on a deck or Add
 to Tag List here, in the order they were added, with their count; for
 as long as cyanbox runs, never saved; a click shows it, played through as
-a playlist; its context menu has Clear Tag List), and `History` (with
-`--pro-link`: what the players on the link played straight on for 1.5
-minutes, docs/LINK.md, and what was added to it by hand, kept in the
-library; every play, a track as often as it was played, with the count of
-its plays; a click shows it in its own order backwards, the latest first
+a playlist; its context menu has Clear Tag List), and `History` (what was
+played: the CDJ's and rekordbox's plays read off the USB stick's
+exportLibrary.db at sync, each offered as a Play item, the players on the
+link playing straight on for 1.5 minutes (`--pro-link`, docs/LINK.md), the
+decks' plays here, and what was added to it by hand; kept in the library;
+every play, a track as often as it was played, with the count of its
+plays; a click shows it in its own order backwards, the latest first
 and `#` counting down, until a header picks another order, which leaving
-it puts back. In its own order, either way round, a separator lower than
+it puts back; the CDJ's sessions under it as their own nodes, newest
+first, a count of their plays each (a player keeps one history list per
+session, docs/onelibrary.md: the stick's OneLibrary DB carries the lists
+it played), a click on one shows its plays in the order they were
+played, `#` counting up, until a header picks another order. In its own
+order, either way round, a separator lower than
 a row stands between sets, where more than 15 minutes pass between two
 plays (`CB_APP_HISTORY_GAP`), counted over every play: `Set ended Sun 19
 Oct 23:46 · next started 01:10`, by the clock whichever way the rows go,
@@ -522,7 +531,9 @@ PRO DJ LINK window; Push settings, which sends the Player and Mixer
 settings as they are now to every player and mixer on the link, the way
 rekordbox's Remote Settings does, greyed out with none there, and says in
 the status bar how many it reached and how many of the players play, which
-keep their own).
+keep their own). At the bar's right edge, past the menus, sit the
+window's controls — minimize, maximize (restore while maximized), and the
+exit, as the File menu's Quit.
 "Unanalysed" includes results an older analyser made; the
 interface queues those by itself when it opens the library (README.md,
 Analyser versions), with the usual progress in the status bar. Tags never are:

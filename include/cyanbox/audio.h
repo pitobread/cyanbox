@@ -126,6 +126,7 @@ enum CBSampleFormat {
     CB_SAMPLE_FLTP,     /* float, a plane per channel */
     CB_SAMPLE_S16,      /* 16-bit, interleaved; dithered where that loses precision */
     CB_SAMPLE_S16P,     /* the same, a plane per channel */
+    CB_SAMPLE_S32,      /* 32-bit, interleaved: integer PCM in 24-bit and under */
 };
 
 typedef struct CBAudioFormat {
@@ -208,22 +209,34 @@ int  cb_image_scale(const uint8_t *rgba, int width, int height, int max_w, int m
 /* ---------------------------------------------------------------- encoding */
 
 /* A track encoded as it is decoded (src/audio/encode.c): a pipeline's
- * 16-bit samples at 44.1 kHz, the analysis's timeline, to FLAC, WAV or MP3,
- * into the caller's write and seek, in memory that does not grow with the
- * file. */
+ * samples at the encoder's rate (44.1 kHz by default, the analysis's
+ * timeline), to FLAC, WAV, MP3 or AIFF, into the caller's write and seek,
+ * in memory that does not grow with the file. */
 #define CB_ENCODE_RATE 44100
 
 enum CBEncodeFormat {
     CB_ENCODE_FLAC,             /* level 8 */
     CB_ENCODE_WAV,
     CB_ENCODE_MP3,              /* 320 kbit/s CBR */
+    CB_ENCODE_AIFF,             /* 16- or 24-bit PCM, big-endian, ID3v2
+                                 * tags and cover (the NAME chunk's title
+                                 * aside) */
 };
 
 typedef struct CBEncodeOptions {
     enum CBEncodeFormat format;
     int      channels;          /* 0 the source's (more than two: stereo), else 1 or 2 */
+    int      rate;              /* 0: CB_ENCODE_RATE; 48000 for every format,
+                                 * 88200 and 96000 for FLAC, WAV and AIFF (the
+                                 * source is resampled to it, whatever it is) */
+    int      bit_depth;         /* 0: 16; 24 for FLAC, WAV and AIFF (integer
+                                 * PCM; the source's 24 bits and under pass
+                                 * through, a 16-bit source up to 24) */
     int64_t  frames;            /* > 0: exactly this many (silence to it, nothing past) */
-    bool     tags;              /* FLAC, MP3: the source's tags and cover */
+    bool     tags;              /* FLAC, MP3 and AIFF: the tags and cover ride
+                                 * along (an AIFF's as ID3v2, in its ID3 chunk) */
+    const char *tags_from;      /* ... from this file instead of the source
+                                   (the source when NULL) */
     /* The bytes: as AVIO's write_packet and seek (SEEK_SET only; NULL:
      * the muxer cannot go back to its header). */
     int      (*write)(void *opaque, const uint8_t *buf, int size);

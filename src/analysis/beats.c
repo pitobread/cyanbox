@@ -66,6 +66,9 @@ void cb_analysis_options_default(CBAnalysisOptions *o)
         .prior_bpm             = 125.0,
         .snap_bpm              = true,
         .allow_sections        = true,
+        .grid_lock             = 0,
+        .grid_lock_min         = 0.0,
+        .grid_lock_max         = 0.0,
         .allow_dynamic         = true,
         .deterministic_threads = false,
         .compute               = NULL,
@@ -2774,8 +2777,9 @@ static int analyse(const float *mono, int64_t nb_samples, int rate, CBSpectrum *
              * on below), numbered from the downbeat. Not before 0, not even
              * by a few ms where the music starts at once: the players'
              * timeline has no beat there (cb_grid_beats lists none, and the
-             * stick's beat times are unsigned ms), and the whole line would
-             * have to move to put it at 0. */
+             * stick's beat times are unsigned ms); the hybrid clamps the
+             * line's beat in the first instants to 0.0 itself (cb_grid_
+             * clamp_first_beat), the line not moved. */
             double d = isnan(own) ? s->t0 : own;
             long k = (long)floor(d / P);
             g->start = d - k * P;

@@ -20,7 +20,7 @@
  * by probing) and the editable state (set by cb_library_save_track). The
  * statements below are generated from these lists, and library.c binds
  * and reads them in this order. */
-#define CB_TRACK_FILE_COLS 24
+#define CB_TRACK_FILE_COLS 27
 #define CB_TRACK_EDIT_COLS 33
 extern const char *const cb_track_file_cols[CB_TRACK_FILE_COLS];
 extern const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS];
@@ -38,6 +38,7 @@ enum CBStmtId {
     CB_STMT_HISTORY_INSERT,     /* ?1 track_id ?2 played_at ?3 player */
     CB_STMT_HISTORY_DELETE,     /* ?1 track_id */
     CB_STMT_HISTORY_DELETE_ENTRY, /* ?1 id; returns its track_id */
+    CB_STMT_HISTORY_SESSION,      /* ?1 id ?2 session, only while the row's is still ""; returns its track_id */
     CB_STMT_SECTION_CLEAR,      /* ?1 track_id */
     CB_STMT_SECTION_INSERT,     /* ?1 track_id ?2 idx ?3 start ?4 bpm ?5 beat */
     CB_STMT_CUE_CLEAR,          /* ?1 track_id */

@@ -259,10 +259,12 @@ struct UiState {
     ImFont *font_bold;         // NULL: the regular font
     float  font_base;          // style.FontSizeBase at init
 
-    // Layout: the splits are CBConfig's (split_player, split_tree); the rest
-// is ImGui's ini text kept in the library's "ui.layout" setting (ui.cpp).
+    // Layout: the splits and the info panel's fold are CBConfig's (split_player,
+// split_tree, info_collapsed); the rest is ImGui's ini text kept in the
+// library's "ui.layout" setting (ui.cpp).
     float  deck_split;         // fraction of the height for the player, < 0: the default
     float  tree_width;         // logical pixels
+    bool   info_collapsed;     // the INFO panel tucked into its strip (ui.info_collapsed)
     bool   detail_half;        // rekordbox 2 PLAYER half-height detail instead of CDJ centred
     int    traffic_light;      // CBKeyReach of the table's key highlight
 
@@ -381,6 +383,16 @@ struct UiState {
     // Dialogs.
     bool      dlg_analysis, dlg_export, dlg_keys, dlg_about, dlg_add, dlg_inspect, dlg_sync;
     bool      dlg_settings, dlg_link;
+    // Save a playlist as m3u8 / the History (or one session) as text: the
+    // dialog open, its window title, the destination path as typed, and the
+    // target — a playlist, or the History's scope ("" the whole, else a
+    // session's name).
+    bool        dlg_save;
+    int         save_kind;      // 0 a playlist as m3u8, 1 the History as text
+    char        save_title[96]; // the window's title
+    std::string save_path;      // the destination as typed
+    CBPlaylist *save_playlist;  // kind 0
+    std::string save_session;   // kind 1: "" the whole, else the session's name
     bool      settings_focus;  // bring Player settings to the front (Ctrl+, while open)
     std::string settings_tip;  // the field whose tooltip the frame shows (test log)
     std::vector<UiSetting> settings;   // every My Settings field (ui_settings)
@@ -564,6 +576,7 @@ double ui_zoom_step(double bars, int dir);
 
 void ui_browser(UiState *ui, ImVec2 size);
 void ui_info_panel(UiState *ui, ImVec2 size);
+void ui_info_strip(UiState *ui, ImVec2 size);   // the info panel, tucked away
 void ui_select_only(UiState *ui, uint64_t id);
 bool ui_is_selected(const UiState *ui, uint64_t id);
 void ui_remove_from_playlist(UiState *ui);
@@ -586,6 +599,8 @@ void ui_add_to_playlist(UiState *ui, CBPlaylist *p, const std::vector<uint64_t> 
 void ui_dialogs(UiState *ui);
 void ui_open_add(UiState *ui);
 void ui_open_export(UiState *ui);
+void ui_open_save_playlist(UiState *ui, CBPlaylist *p);
+void ui_open_save_history(UiState *ui, const std::string &session);
 void ui_open_inspect(UiState *ui);
 void ui_open_sync(UiState *ui);
 void ui_open_settings(UiState *ui);

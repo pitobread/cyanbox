@@ -109,6 +109,7 @@ static enum AVSampleFormat av_format(enum CBSampleFormat f)
     case CB_SAMPLE_FLTP: return AV_SAMPLE_FMT_FLTP;
     case CB_SAMPLE_S16:  return AV_SAMPLE_FMT_S16;
     case CB_SAMPLE_S16P: return AV_SAMPLE_FMT_S16P;
+    case CB_SAMPLE_S32:  return AV_SAMPLE_FMT_S32;
     default:             return AV_SAMPLE_FMT_FLT;
     }
 }

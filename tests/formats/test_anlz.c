@@ -5,6 +5,7 @@
  * those fixtures, the PVB2 rule for FLAC and a write/read cue round trip.
  * The directory vectors are the rekordbox ones from docs/pdb.md 1.3. */
 
+#include <math.h>
 #include <stdio.h>
 
 #include "cyanbox/colors.h"
@@ -451,6 +452,56 @@ static void sections(void)
     }
 }
 
+/* The constant-tempo lock's PQTZ, the CDJ-2000NXS2 half-tempo bug: a
+ * 174 BPM drum & bass track whose drumless breakdown the analysis heard
+ * in half time must reach the stick at one tempo and one beat spacing.
+ * Before the lock, the grid's 87 section wrote tempo 87.00 and double
+ * deltas into the PQTZ from the breakdown on, and the CDJ dropped to
+ * half speed there. The lock leaves one 174 section behind; the writer
+ * must carry it straight through the breakdown. */
+static void locked(void)
+{
+    /* The grid before the lock: steady 174 from the first beat at 0.5 s,
+     * the breakdown's detections (every other beat) as a steady 87
+     * section, 174 after. The breakdown's downbeats land on the 174
+     * grid's, as Beat This!'s do (87 is 174 heard in half). */
+    double p = 60.0 / 174.0;
+    double t0 = 0.5 + 172.0 * p;   /* a 174 downbeat: beat 173 */
+    CBGrid g = { 0 };
+    CHECK(cb_grid_add_section(&g, 0.5, 174.0, 1) == 0);
+    CHECK(cb_grid_add_section(&g, t0, 87.0, 1) >= 0);
+    CHECK(cb_grid_add_section(&g, t0 + 32.0 * p, 174.0, 1) >= 0);
+    CHECK_EQ(cb_grid_lock_bpm(&g, 174.0), 0);
+    CHECK_EQ(g.nb_sections, 1);
+    CBPlanTrack t = {
+        .usb_path = "/x/dnb.mp3",
+        .duration = 120.0,
+        .grid     = g,
+    };
+    snprintf(t.probe.codec, sizeof(t.probe.codec), "mp3");
+    t.probe.mp3 = (CBMp3Info) { .valid = true, .nb_frames = 1, .frame_samples = 1152 };
+    CBAnlzFiles f;
+    CHECK_EQ(cb_anlz_build(&t, NULL, &f), 0);
+    CBBeat *b;
+    int nb;
+    CHECK_EQ(cb_anlz_read_beats(f.dat, f.dat_size, &b, &nb), 0);
+    CHECK(nb > 100);
+    double step = 60.0 / 174.0;
+    for (int i = 0; i < nb; i++) {
+        /* One tempo everywhere, including the breakdown that used to
+         * carry 87.00, and one spacing, so the CDJ never infers a
+         * half tempo. The PQTZ stores ms, a delta of a beat at 174 being
+         * ~345 ms, so a tolerance of a millisecond is plenty. */
+        CHECK(b[i].bpm == 174.0);
+        CHECK(b[i].number >= 1 && b[i].number <= 4);
+        if (i)
+            CHECK(fabs(b[i].time - b[i - 1].time - step) < 1e-3);
+    }
+    free(b);
+    cb_anlz_files_free(&f);
+    cb_grid_free(&g);
+}
+
 /* Paths beyond the BMP: PPTH counts UTF-16 code units, a surrogate pair
  * being two (docs/anlz.md 4.1), and reads back unchanged. */
 static void emoji_path(void)
@@ -540,6 +591,7 @@ int main(void)
     flac_seek();
     rekordbox_files();
     sections();
+    locked();
     dynamic();
     emoji_path();
     hostile();

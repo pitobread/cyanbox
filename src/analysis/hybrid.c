@@ -1901,8 +1901,15 @@ int cb_beats_hybrid(const float *beat, const float *downbeat, int nb_frames, dou
         return ret;
     }
     free(b);
-    /* No grid in the silence before the music, as cyanbox's. */
+    /* No grid in the silence before the music, as cyanbox's. Where the
+     * music started at once, the line's beat in the first instants is at
+     * 0.0, clamped, the line not moved (cb_grid_clamp_first_beat). */
     extend_back(&g);
+    if (g.nb_sections && res->start_kind == CB_START_AT_ONCE &&
+        (ret = cb_grid_clamp_first_beat(&g, CB_BEAT_START_SLACK)) < 0) {
+        cb_grid_free(&g);
+        return ret;
+    }
     if (g.nb_sections && res->start_kind != CB_START_AT_ONCE &&
         (ret = cb_grid_start_at(&g, fmax(res->music_start - CB_BEAT_START_SLACK, 0.0))) < 0) {
         cb_grid_free(&g);
@@ -1951,9 +1958,22 @@ int cb_beats_hybrid(const float *beat, const float *downbeat, int nb_frames, dou
             flags |= CB_GRID_FLAG_DYNAMIC;
             continue;
         }
-        if (i && !g.sections[i - 1].measured)
-            flags |= fabs(s->bpm / g.sections[i - 1].bpm - 1) < 0.005 ? CB_GRID_FLAG_PHASE_CUT
-                                                                     : CB_GRID_FLAG_TEMPO_CHANGE;
+        if (!i || g.sections[i - 1].measured)
+            continue;
+        const CBTempoSection *pv = &g.sections[i - 1];
+        if (fabs(s->bpm / pv->bpm - 1) >= 0.005) {
+            flags |= CB_GRID_FLAG_TEMPO_CHANGE;
+            continue;
+        }
+        /* Same tempo: a cut only where the count does not continue on. A
+         * section on the line's own next beat, the line running on or the
+         * clamped first beat before it (cb_grid_clamp_first_beat), is not
+         * a cut. */
+        const int bpb = g.beats_per_bar > 0 ? g.beats_per_bar : 4;
+        const long k = lround((s->start - pv->start) / (60.0 / s->bpm));
+        const int next = (pv->beat - 1 + (int)(k % bpb)) % bpb + 1;
+        if (s->beat != next)
+            flags |= CB_GRID_FLAG_PHASE_CUT;
     }
     if (!g.nb_sections || conf < 0.5)
         flags |= CB_GRID_FLAG_LOW_CONFIDENCE;

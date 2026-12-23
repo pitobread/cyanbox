@@ -915,19 +915,26 @@ longer do (`cyanbox/model.h`, `src/core/grid.c`). **The automatic cue**
 was the first downbeat at or after the start (and before that the first
 after dj's first loud onset); it waits for the drums now (section 13).
 
-**Never before time 0.** Where the music starts at once there is no slack:
-the first beat is the line's first at or after 0, so a track whose first
-hit is its very first sample, on a line a few ms early, begins its grid on
-the second hit (a kick loop at 128 whose line sits 2.3 ms early: its
-first beat at 0.4665 s). On the acceptance list AD:Drum'n Bass 5's "Keeps
-Me High" and AD:HOUSE 7's "A Small Happiness", which start at once, have
-their line's beat 21 and 16 ms before 0. A beat before 0 is no beat on
-the players' timeline: `cb_grid_beats` lists none (`src/core/grid.c`), so
-the stick's PQTZ (its times unsigned milliseconds, docs/anlz.md 4.3), the
-automatic cue and the waveform would never see it, and rekordbox's own
-grids begin at the first position at or after zero (rbxport's
-`first_beat_secs`). Putting it at 0 instead would move the whole first
-section, every beat of it, by those few ms.
+**Never before time 0.** A beat before 0 is no beat on the players'
+timeline: `cb_grid_beats` lists none (`src/core/grid.c`), so the stick's
+PQTZ (its times unsigned milliseconds, docs/anlz.md 4.3), the automatic
+cue and the waveform would never see it, and rekordbox's own grids begin
+at the first position at or after zero (rbxport's `first_beat_secs`).
+Where the music starts at once there is no silence before it to keep the
+grid off; when the first section's line has its beat before the first
+inside the start slack (50 ms), the beat is in the first instants, the
+track's opening hit at 0 and the line a few ms early, so the beat is at
+0.0, clamped into its own section at the line's tempo, a shade under a
+period long; the line itself is not moved, so every beat from the first
+on keeps its time and number (`cb_grid_clamp_first_beat`,
+`src/core/grid.c`). Nitrus "Audio Remix" (174 BPM): its downbeat 15 ms before sample 0, so
+the grid began a beat in, at 0.33 s; it begins at 0.0 now. On the acceptance list
+AD:Drum'n Bass 5's "Keeps Me High" and AD:HOUSE 7's "A Small
+Happiness", which start at once, have their line's beat 21 and 16 ms
+before 0, and their grids begin at 0.0 the same way. Where the line's
+beat is past the slack, the grid begins at the line's first beat at or
+after 0, as it did (a kick loop at 128 whose line sits 60 ms early: its
+first beat at 0.4088 s).
 
 **Witnesses.** Section 8 had the start as one vote of one scale inside the
 structure, at dj's first loud onset, and so only as a half-beat position.

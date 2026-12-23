@@ -16,6 +16,11 @@
  *    flagged low-confidence;
  *  - cyanbox at half the tempo: its grid doubled, Beat This!'s level;
  *  - no grid from cyanbox: Beat This!'s own, steady, at its tempo;
+ *  - the music starts at once and the line's beat before the first is
+ *    inside the start slack: clamped to 0.0, its own short section, the
+ *    line not moved (Nitrous "Audio Remix": the downbeat 15 ms before
+ *    sample 0); not clamped when that beat is a beat before the start,
+ *    and not when the first beat is already after 0;
  *  - a hit after silence, and no grid from cyanbox: no beat before the
  *    music starts (Beat This!'s line reaches back to 0);
  *  - a hit after silence, cyanbox unsure and early, its grid cut by its own
@@ -314,6 +319,68 @@ static void test_start_moved(void)
     act_free(&a);
 }
 
+static void test_at_once(void)
+{
+    /* The music starts at once, and the line's downbeat is 15 ms before
+     * sample 0 (Nitrous "Audio Remix"): the beat is at 0.0, clamped into
+     * its own short section, the line itself not moved. */
+    const double dur = 120.0, bpm = 174.0, t0 = -0.015, p = 60.0 / bpm;
+    Act a;
+    make_act(&a, dur, bpm, t0, 0);
+    CBBeatResult r;
+    make_cb(&r, bpm, t0, 0, 20.0);
+    int ret = cb_beats_hybrid(a.beat, a.down, a.n, dur, &r);
+    CHECK(ret == 0, "%d", ret);
+    CHECK(r.grid.nb_sections == 2, "%d sections", r.grid.nb_sections);
+    CHECK(fabs(r.grid.sections[0].start) < 1e-9 && r.grid.sections[0].beat == 1,
+          "first at %.6f, beat %d", r.grid.nb_sections ? r.grid.sections[0].start : NAN,
+          r.grid.nb_sections ? r.grid.sections[0].beat : -1);
+    CHECK(fabs(r.grid.sections[1].start - (t0 + p)) < 1e-6,
+          "second at %.6f, want %.6f", r.grid.nb_sections > 1 ? r.grid.sections[1].start : NAN,
+          t0 + p);
+    int n;
+    double share = on_line(&r.grid, dur, bpm, t0, 1e-6, t0 + p, dur, &n);
+    CHECK(share == 1.0 && n > 250, "%.3f of %d beats on the unshifted line", share, n);
+    CBBeat *b = NULL;
+    int nb = 0;
+    ret = cb_grid_beats(&r.grid, dur, &b, &nb);
+    CHECK(ret == 0 && nb > 250 && fabs(b[0].time) < 1e-9 && b[0].number == 1,
+          "first beat %.6f, number %d", nb ? b[0].time : NAN, nb ? b[0].number : -1);
+    CHECK(number_at(&r.grid, t0 + p) == 2, "number %d", number_at(&r.grid, t0 + p));
+    free(b);
+    cb_beat_result_free(&r);
+    act_free(&a);
+
+    /* The line's beat before the first a beat back, outside the start
+     * slack: before the music, not clamped. */
+    make_act(&a, dur, bpm, -0.2, 0);
+    make_cb(&r, bpm, -0.2, 0, 20.0);
+    ret = cb_beats_hybrid(a.beat, a.down, a.n, dur, &r);
+    CHECK(ret == 0, "%d", ret);
+    CHECK(r.grid.nb_sections == 1 && fabs(r.grid.sections[0].start - (-0.2 + p)) < 1e-6,
+          "%d sections, first at %.6f, want %.6f", r.grid.nb_sections,
+          r.grid.nb_sections ? r.grid.sections[0].start : NAN, -0.2 + p);
+    ret = cb_grid_beats(&r.grid, dur, &b, &nb);
+    CHECK(ret == 0 && nb > 200 && b[0].time > 0.1,
+          "first beat %.6f, want past 0.1", nb ? b[0].time : NAN);
+    free(b);
+    cb_beat_result_free(&r);
+    act_free(&a);
+
+    /* The first beat already after 0, the downbeat on it (Afterglow
+     * "Cyantific Remix"): nothing to clamp. */
+    make_act(&a, dur, bpm, 0.0024, 0);
+    make_cb(&r, bpm, 0.0024, 0, 20.0);
+    ret = cb_beats_hybrid(a.beat, a.down, a.n, dur, &r);
+    CHECK(ret == 0, "%d", ret);
+    CHECK(r.grid.nb_sections == 1 && fabs(r.grid.sections[0].start - 0.0024) < 1e-6,
+          "%d sections, first at %.6f, want 0.0024", r.grid.nb_sections,
+          r.grid.nb_sections ? r.grid.sections[0].start : NAN);
+    CHECK(number_at(&r.grid, 0.0024) == 1, "number %d", number_at(&r.grid, 0.0024));
+    cb_beat_result_free(&r);
+    act_free(&a);
+}
+
 static void test_bar_moves(double lean)
 {
     /* Two beats on from beat 102 to the end; or, leaning, from beat 102 to
@@ -364,6 +431,7 @@ int main(void)
     test_no_grid();
     test_music_start();
     test_start_moved();
+    test_at_once();
     test_bar_moves(0.0);
     test_bar_moves(0.55);
     test_short();

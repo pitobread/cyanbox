@@ -120,6 +120,27 @@ int cb_analyse(const CBAudio *audio, const CBAnalysisOptions *opt, unsigned what
                                                     &out->beats)) < 0 ||
                                (r = cb_beats_drums(x44, n44, CB_BEAT_RATE, &out->beats)) < 0))
                     cb_beat_result_free(&out->beats);
+                /* The constant-tempo lock (CBAnalysisOptions.grid_lock):
+                 * one tempo and one spacing for the whole track, so a
+                 * passage the analysis heard in half time (a drumless
+                 * drum & bass breakdown) does not reach the players or
+                 * the stick's PQTZ as a half-tempo one. */
+                if (r >= 0 && opt->grid_lock) {
+                    double med = cb_grid_bpm_median(&out->beats.grid, out->duration);
+                    bool in_range = med > 0 &&
+                        (opt->grid_lock_min <= 0 || med >= opt->grid_lock_min) &&
+                        (opt->grid_lock_max <= 0 || med <= opt->grid_lock_max);
+                    if ((opt->grid_lock == 1 || in_range) &&
+                        cb_grid_lock_bpm(&out->beats.grid, med) == 0) {
+                        out->beats.flags &= ~(CB_GRID_FLAG_TEMPO_CHANGE | CB_GRID_FLAG_PHASE_CUT |
+                                              CB_GRID_FLAG_DYNAMIC);
+                        /* The drums' entry stays a beat of the locked grid. */
+                        if (isfinite(out->beats.drums_start) && out->beats.drums_start > 0)
+                            out->beats.drums_start =
+                                cb_grid_nearest_beat(&out->beats.grid, out->beats.drums_start,
+                                                     NULL);
+                    }
+                }
                 stage_done(out, CB_ANALYSE_BEATS, r, &first_err);
             }
             if (what & CB_ANALYSE_KEY)

@@ -171,7 +171,7 @@ static bool exists(const char *path)
     return lstat(path, &s) == 0;
 }
 
-static int count_kind(const CBLibrary *lib, const char *stick, enum CBSyncKind kind, int *total)
+static int count_kind(CBLibrary *lib, const char *stick, enum CBSyncKind kind, int *total)
 {
     CBStickState s;
     if (cb_stick_read(lib, stick, &s) < 0)
@@ -593,7 +593,7 @@ static void space(void)
         .anlz_dir = "/PIONEER/USBANLZ/P000/00000000", .file_size = size, .duration = 0,
     };
     CBPlan plan = { .tracks = &pt, .nb_tracks = 1 };
-    int64_t empty = cb_export_space_needed(&plan, stick, 1);
+    int64_t empty = cb_export_space_needed(&plan, stick, 1, NULL);
     CHECK(empty >= size);
     /* On the stick already, larger (a different file): the new one
      * replaces it in place, so the audio needs nothing more. */
@@ -605,15 +605,15 @@ static void space(void)
     uint8_t *big = calloc(1, (size_t)size * 3);
     CHECK_EQ(cb_file_write_atomic(dst, big, (size_t)size * 3), 0);
     free(big);
-    CHECK_EQ(cb_export_space_needed(&plan, stick, 1), empty - size);
+    CHECK_EQ(cb_export_space_needed(&plan, stick, 1, NULL), empty - size);
     unlink(dst);
     /* Ten minutes of analysis: the waveform details alone are 6 bytes a
      * column, 150 columns a second. */
     pt.duration = 600;
-    CHECK(cb_export_space_needed(&plan, stick, 1) - empty >= 6 * 150 * 600);
+    CHECK(cb_export_space_needed(&plan, stick, 1, NULL) - empty >= 6 * 150 * 600);
     /* Clusters: three small files on 32 KiB clusters. */
     pt.duration = 0;
-    CHECK(cb_export_space_needed(&plan, stick, 32768) - cb_export_space_needed(&plan, stick, 1) >= 32768);
+    CHECK(cb_export_space_needed(&plan, stick, 32768, NULL) - cb_export_space_needed(&plan, stick, 1, NULL) >= 32768);
     free(dst);
     free(stick);
     free(src);

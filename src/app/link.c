@@ -458,7 +458,7 @@ static void to_history(CBApp *app, const CBLinkPlayer *p, int64_t at)
         return;
     char name[256];
     cb_track_display(t, name, sizeof(name));
-    int ret = cb_library_history_add(&app->lib, t, at, p->number);
+    int ret = cb_library_history_add(&app->lib, t, at, p->number, NULL);
     if (ret < 0) {
         app->last_error_count++;
         cb_app_set_status(app, "Cannot put %s on the History: %s", name, strerror(-ret));

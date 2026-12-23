@@ -849,20 +849,26 @@ int main(int argc, char **argv)
     }
     app.link_state.enabled = false;
 
-    /* The History: none without --pro-link; with it every play, a track as
-     * often as it was played, the latest first and numbered down (the
-     * table's own order backwards until another is picked); each row's
-     * play and its set, plays more than 15 minutes apart in sets of their
-     * own, a set ending as its last track did; one play taken off, then a
-     * track's at once; leaving it puts the order back. */
-    CHECK(cb_app_history_count(&app) == 0, "a history count without --pro-link");
+    /* The History: every play, a track as often as it was played, the
+     * latest first and numbered down (the table's own order backwards
+     * until another is picked); shown without --pro-link as well, where
+     * it holds the decks' plays and the stick's; each row's play and its
+     * set, plays more than 15 minutes apart in sets of their own, a set
+     * ending as its last track did; one play taken off, then a track's at
+     * once; leaving it puts the order back. */
+    CHECK(cb_app_history_count(&app) == 0, "the empty history count");
     cb_app_show_history(&app);
-    CHECK(!app.current_history, "the history shown without --pro-link");
+    CHECK(app.current_history && !app.current_tag_list && !app.current_playlist &&
+          app.nb_rows == 0, "the history shown without --pro-link, empty");
     app.link_state.enabled = true;
-    CHECK(cb_library_history_add(&app.lib, a, 1000, 1) == 0 &&
-          cb_library_history_add(&app.lib, b, 1600, 2) == 0 &&
-          cb_library_history_add(&app.lib, a, 3000, 0) == 0, "adding to the history");
-    CHECK(cb_app_history_count(&app) == 3, "history count %d", cb_app_history_count(&app));
+    CHECK(cb_library_history_add(&app.lib, a, 1000, 1, NULL) == 0 &&
+          cb_library_history_add(&app.lib, b, 1600, 2, NULL) == 0 &&
+          cb_library_history_add(&app.lib, a, 3000, 0, NULL) == 0, "adding to the history");
+    CHECK(cb_app_history_count(&app) == 3, "history count with --pro-link %d",
+          cb_app_history_count(&app));
+    app.link_state.enabled = false;
+    CHECK(cb_app_history_count(&app) == 3, "history count without --pro-link %d",
+          cb_app_history_count(&app));
     cb_app_show_history(&app);
     CHECK(app.current_history && !app.current_tag_list && !app.current_playlist &&
           app.sort_column < 0 && app.sort_descending, "the history's view and order");
@@ -896,6 +902,51 @@ int main(int argc, char **argv)
     CHECK(!app.current_history && !app.sort_descending, "leaving the history");
     CHECK(cb_library_history_remove(&app.lib, b->id) == 1, "b's history row");
     app.link_state.enabled = false;
+
+    /* The CDJ's sessions (a sync read them off the stick, the player 0
+     * rows, the list's name): the tree's nodes, newest first, the count
+     * of their plays, the times; the view's filter, the plays in the
+     * order they were played and numbered up; the whole History again,
+     * the latest first, as it was. */
+    CHECK(cb_app_history_nb_sessions(&app) == 0, "no sessions, the history empty");
+    CHECK(cb_library_history_add(&app.lib, a, 5000, 0, "Fri 27 Dec 21:02") == 0 &&
+              cb_library_history_add(&app.lib, b, 6000, 0, "Fri 27 Dec 21:02") == 0 &&
+              cb_library_history_add(&app.lib, a, 7000, 0, "Sat 28 Dec 22:41") == 0,
+          "the sessions' plays");
+    CHECK(cb_app_history_nb_sessions(&app) == 2, "two sessions %d",
+          cb_app_history_nb_sessions(&app));
+    const char *nm = NULL;
+    int cnt = 0;
+    int64_t ts = 0, te = 0;
+    CHECK(cb_app_history_session(&app, 0, &nm, &cnt, &ts, &te) && !strcmp(nm, "Sat 28 Dec 22:41") &&
+              cnt == 1 && ts == 7000 && te == 7000, "the newest session first");
+    CHECK(cb_app_history_session(&app, 1, &nm, &cnt, &ts, &te) &&
+              !strcmp(nm, "Fri 27 Dec 21:02") && cnt == 2, "the other session");
+    CHECK(!cb_app_history_session(&app, 2, &nm, NULL, NULL, NULL), "past the sessions");
+    cb_app_show_history_session(&app, "Fri 27 Dec 21:02");
+    CHECK(app.current_history && app.current_history_session &&
+              !strcmp(app.current_history_session, "Fri 27 Dec 21:02") && !app.sort_descending,
+          "the session's view");
+    CHECK(app.nb_rows == 2 && app.lib.tracks[app.rows[0]] == a && app.row_numbers[0] == 1 &&
+              app.lib.tracks[app.rows[1]] == b && app.row_numbers[1] == 2,
+          "the session's plays, as played, numbered up: %d", app.nb_rows);
+    int64_t p0 = 0, p1 = 0;
+    int st0 = 0, st1 = 0;
+    CHECK(cb_app_history_row(&app, 0, &p0, &st0) && cb_app_history_row(&app, 1, &p1, &st1),
+          "the session's rows' plays");
+    CHECK(p0 && p1 && p0 != p1 && st0 == st1, "the session's rows one set: %d %d", st0, st1);
+    cb_app_show_history(&app);
+    CHECK(app.current_history && !app.current_history_session && app.sort_descending,
+          "the whole history again");
+    CHECK(app.nb_rows == 3 && app.lib.tracks[app.rows[0]] == a && app.row_numbers[0] == 3,
+          "the whole history's rows: %d", app.nb_rows);
+    cb_app_show_album(&app, NULL);
+    CHECK(!app.current_history && !app.current_history_session,
+          "leaving the session's view");
+    CHECK(cb_library_history_remove(&app.lib, a->id) == 2 &&
+              cb_library_history_remove(&app.lib, b->id) == 1,
+          "the sessions' rows off");
+    CHECK(cb_app_history_nb_sessions(&app) == 0, "no sessions again");
 
     /* The deck: decoded on the io queue, waveforms from the library. */
     ret = cb_app_load_deck(&app, 0, b);

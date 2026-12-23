@@ -78,6 +78,9 @@ icu_dep      = dependency('icu-i18n', required: get_option('icu'))
 # .pc to expose it publicly). latin1.c calls u_strToUTF8, which lives in
 # libicuuc, so link icu-uc explicitly as well.
 icu_dep = [ dependency('icu-uc', required: get_option('icu')), icu_dep ]
+# Wildchild (src/wildchild/): the loudness normaliser, EBU R128 through
+# libebur128; auto builds it when found.
+ebur128_dep  = dependency('libebur128', required: get_option('wildchild'))
 
 # Signalsmith Stretch (MIT), the master tempo pitch shifter: header-only C++,
 # a git submodule in subprojects/ read through its own CMakeLists.txt. That
@@ -115,6 +118,7 @@ conf.set_quoted('CYANBOX_VERSION', meson.project_version())
 conf.set10('CYANBOX_MPRIS', sdbus_dep.found())
 conf.set10('CYANBOX_MECAB', mecab_dep.found())
 conf.set10('CYANBOX_ICU', icu_dep[1].found())
+conf.set10('CYANBOX_WILDCHILD', ebur128_dep.found())
 configure_file(output: 'config.h', configuration: conf)
 
 cb_inc = include_directories('include', '.')
@@ -136,6 +140,11 @@ subdir('src/ml')
 subdir('src/audio')
 subdir('src/core')
 subdir('src/analysis')
+# Wildchild: the loudness normaliser (EBU R128 through libebur128), when
+# the feature's dependency is found (meson.options: wildchild).
+if ebur128_dep.found()
+    subdir('src/wildchild')
+endif
 subdir('src/formats')
 subdir('src/export')
 # link: PRO DJ LINK, the library served to players (docs/LINK.md).

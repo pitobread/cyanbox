@@ -66,10 +66,13 @@ typedef struct CBApp {
      * they were added, the players' and ours (--pro-link only); never set
      * with a playlist, an album or an album artist. */
     bool       current_tag_list;
-    /* The History shown (cb_app_show_history, --pro-link only): each
-     * track on it once, at its latest play, numbered from the oldest and
-     * shown newest first; never set with another view. */
+    /* The History shown (cb_app_show_history): every play kept in the
+     * library, a track as often as it was played, shown newest first;
+     * never set with another view. NULL = every play; a name = the CDJ's
+     * session of that name, its plays in the order they were played
+     * (cb_app_show_history_session). Owned here. */
     bool       current_history;
+    char      *current_history_session;
     char       search[128];
     int        sort_column;         /* CBColumn index */
     bool       sort_descending;
@@ -88,6 +91,16 @@ typedef struct CBApp {
     /* The tag batch on `jobs` (cb_app_tag_tracks), 0 before the first; its
      * progress is the jobs' (cb_app_tag_progress). */
     uint64_t   tag_request;
+    /* The conditioning batch on its worker thread (cb_app_wildchild_tracks):
+     * `running` until the end of the batch is applied, `preset` the one
+     * that ran, `total`/`done`/`failed`/`missing` of the selection,
+     * `last_err` the last -ERR of the batch (0 when none). */
+    struct {
+        bool running;
+        int  preset;
+        int  total, done, failed, missing;
+        int  last_err;
+    } wildchild;
     char       status[256];         /* last message */
     int64_t    status_time;         /* when it was set (cb_time_us) */
     unsigned   last_error_count;
@@ -105,6 +118,10 @@ typedef struct CBApp {
         bool   prune;
         int    format;              /* the stick's audio (cyanbox/export.h CBStickFormat);
                                        starts as export.format */
+        bool   gain;                /* the Apply Gain checkbox (cyanbox/export.h);
+                                       starts as export.gain */
+        int    gain_preset;         /* its preset: 0 balanced, 1 festival, 2 big
+                                       boost; starts as export.gain_preset */
         bool   whole_library;       /* every track, not only those in playlists */
         bool   ignore_unsynced;     /* export although the stick has changes not synced back */
         bool   cancel;              /* set by the interface to stop the export */
@@ -214,6 +231,29 @@ unsigned cb_app_analysis_stale(const CBApp *app, const CBTrack *t);
  * asked; a locked grid never needs beats unless force, stale or not; a
  * missing file needs nothing (it cannot be read). Needs only app->lib. */
 unsigned cb_app_analysis_needed(const CBApp *app, const CBTrack *t, unsigned what, bool force);
+/* Wildchild's read-only half at the import (cyanbox/wildchild.h,
+ * wildchild.* in the config): when it is on, the track's loudness and
+ * true peak are measured (EBU R128 integrated and the 4x true peak) and
+ * kept on the row (the id, grid, cues and playlists stay; the file's
+ * facts and the measurements are refreshed). The file is never touched
+ * - the gain itself runs at the export (the Apply Gain checkbox, the
+ * gain's pass of cyanbox/export.h) - so the row tells the interface what
+ * the export will do. Skipped (0) when it is off. A file that cannot be
+ * read is left unmeasured (0/0) and warned, and the import goes on. 0
+ * when it did it or skipped, -ERR otherwise. */
+int  cb_app_wildchild_measure(CBApp *app, CBTrack *t);
+/* Conditioning on demand (the track's context menu): each listed track
+ * is processed in place with the config's preset, whatever
+ * wildchild.enabled says and whether the row is already marked
+ * (re-processing: the chain runs again and the marker takes the current
+ * preset's name). Unknown ids and missing files are skipped; a file the
+ * encoder will not take is left byte for byte (warned, no marker) and
+ * the batch goes on. Off the UI thread (one batch at a time): 0 when
+ * dispatched, -EBUSY when one is already running, -EINVAL otherwise;
+ * the results are applied on the ticks, the progress on app->wildchild
+ * (running, done, failed, last_err), the status bar reports each track
+ * and the summary; the id, grid, cues and playlists stay. */
+int  cb_app_wildchild_tracks(CBApp *app, const uint64_t *ids, int n);
 int  cb_app_add_path(CBApp *app, const char *path);  /* add + queue analysis */
 void cb_app_save_track(CBApp *app, CBTrack *t);      /* to the library now */
 void cb_app_set_status(CBApp *app, const char *fmt, ...) CB_PRINTF(2, 3);
@@ -342,13 +382,25 @@ CBLinkTagList *cb_app_tag_list(CBApp *app);
 /* Shows the TAG LIST: the playlist, album and album artist views are
  * cleared and the rows rebuilt; nothing without --pro-link. */
 void cb_app_show_tag_list(CBApp *app);
-/* The History (cb_library_history), with --pro-link only: what the decks
- * played straight on for 1.5 minutes and what was added to it by hand.
- * The view shows every play, a track as often as it was played, in the
+/* The History (cb_library_history): what the decks played straight on
+ * for 1.5 minutes (PRO DJ LINK), what was added to it by hand, and the
+ * plays a sync pulled off a stick (the player 0 rows, named the CDJ's
+ * history list they came off, one per session the stick carried). The
+ * view shows every play, a track as often as it was played, in the
  * table's own order backwards (the latest first, the numbers going down)
- * until another order is picked; leaving it puts that order back. Nothing
- * without --pro-link. The count is of its plays, 0 without --pro-link. */
+ * until another order is picked; leaving it puts that order back. The
+ * count is of its plays. */
 void cb_app_show_history(CBApp *app);
+/* The CDJ's sessions on the History (the lists a sync read off the
+ * stick), newest first: their names, the count of their plays that show,
+ * when the first and the last showed. 0 when the History has none. */
+int  cb_app_history_nb_sessions(CBApp *app);
+bool cb_app_history_session(CBApp *app, int i, const char **name, int *count,
+                            int64_t *started, int64_t *ended);
+/* One session's plays, in the order they were played (1 to the count,
+ * counting up) until another order is picked; the rest of the History's
+ * view. The session is remembered in the app (as the album is). */
+void cb_app_show_history_session(CBApp *app, const char *name);
 int  cb_app_history_count(CBApp *app);
 /* The History shown, row `row`'s play: its CBHistoryEntry.id and its set,
  * from 0 for the oldest. A set is the plays less than CB_APP_HISTORY_GAP
@@ -359,7 +411,7 @@ int  cb_app_history_count(CBApp *app);
 bool cb_app_history_row(CBApp *app, int row, int64_t *entry, int *set);
 /* When a set started (its first play) and ended (as its last track did:
  * its start and its length when a deck played it, not after the next set
- * started). Nothing without --pro-link. */
+ * started). */
 bool cb_app_history_set_times(CBApp *app, int set, int64_t *started, int64_t *ended);
 /* Tells the Link device link_state.devices[index] (a player) to load
  * `track_id` of the library: -ENOENT when it is gone, -EAGAIN before we

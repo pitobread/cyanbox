@@ -68,6 +68,9 @@
 #include "cyanbox/mpris.h"
 #include "cyanbox/notation.h"
 #include "cyanbox/thread.h"
+#ifdef CYANBOX_WILDCHILD
+#include "cyanbox/wildchild.h"
+#endif
 
 #include "applink.h"
 
@@ -140,6 +143,18 @@ typedef struct CoverTexture {
     int      refs;
 } CoverTexture;
 
+/* A CDJ's session on the History (history_tracks): the history list a sync
+ * read it off, its rows in the History's rows in the order they were played
+ * (the row's place and the play's id, the view's rows), when the first and
+ * the last of its rows showed. Newest session first (the tree's order). */
+typedef struct HistorySession {
+    char     *name;
+    int       nb_rows;
+    int      *rows;       /* places in the History's rows, as played */
+    int64_t  *entries;    /* those rows' CBHistoryEntry.id, as played */
+    int64_t   started, ended;
+} HistorySession;
+
 /* What a load of a track's stored waveforms found (waves_stale). */
 typedef struct WaveCheck {
     uint64_t track_id;
@@ -165,6 +180,8 @@ typedef struct ExportJob {
     int      nb_playlists;
     bool     whole_library, prune, ignore_unsynced, dry_run;
     int      format;
+    bool     gain;               /* the Apply Gain pass (cyanbox/export.h) */
+    int      gain_preset;
     CBMailbox *mb;
     CBCancel  *cancel;
     CBExportStats stats;        /* written by the export thread, read by the ticks */
@@ -220,6 +237,8 @@ struct CBAppPriv {
     unsigned  history_generation;
     int64_t  *history_sets;
     int       nb_history_sets;
+    HistorySession *history_sessions;  /* the CDJ's sessions, newest first (history_tracks) */
+    int       nb_history_sessions;
     CBArray  albums;            /* CBAlbum, the names copies: the tree's list (cb_app_albums) */
     CBArray  album_artists;     /* CBAlbumArtist, the names copies (cb_app_album_artists) */
     CBArray  artist_spans;      /* ArtistSpan, one per album artist */
@@ -234,6 +253,13 @@ struct CBAppPriv {
     CBMailbox *export_mb;
     CBCancel   export_cancel;
     int        export_phase;    /* enum ExportPhase */
+#ifdef CYANBOX_WILDCHILD
+    /* The conditioning's batch (cb_app_wildchild_tracks): one worker
+     * thread runs the chain per file and posts its reports; the owner
+     * applies them on the ticks (wildchild_tick). */
+    CBThreadPool *wildchild_pool;
+    CBMailbox    *wildchild_mb;
+#endif
     int64_t   *export_playlists;    /* ids of the selected playlists, taken at start */
     int        nb_export_playlists;
     CBLibrary  export_lib;      /* the snapshot the dry run and the real run export */
@@ -304,6 +330,9 @@ static void analysis_options(const CBConfig *cfg, CBAnalysisOptions *opt)
     }
     opt->snap_bpm = cfg->snap_bpm;
     opt->allow_sections = cfg->allow_sections;
+    opt->grid_lock = cfg->grid_lock;
+    opt->grid_lock_min = cfg->grid_lock_min;
+    opt->grid_lock_max = cfg->grid_lock_max;
 }
 
 static const char *track_name(const CBTrack *t, char *buf, size_t size)
@@ -1192,6 +1221,266 @@ static int queue_analysis(CBApp *app, CBTrack *t, unsigned what, bool force, boo
     return 1;
 }
 
+#ifdef CYANBOX_WILDCHILD
+/* The worker's report of one track of the batch, posted to the owner's
+ * mailbox (wildchild_apply); track_id 0 is the end of the batch. */
+typedef struct WildMsg {
+    uint64_t track_id;
+    int      preset;      /* the preset that ran on the file */
+    int      err;         /* 0, or the chain's/encoder's -ERR */
+    double   lufs, peak;  /* the processed file's, for the status bar */
+} WildMsg;
+
+/* The worker's share of one track: the id, and a copy of the path (the
+ * row may go while the batch runs; the worker never touches the library).
+ */
+typedef struct WildItem {
+    uint64_t id;
+    char    *path;
+} WildItem;
+
+typedef struct WildBatch {
+    CBApp     *app;
+    int        preset;
+    WildItem  *items;
+    int       nb;
+} WildBatch;
+
+/* The batch's thread (one at a time): each file runs the chain in place
+ * with the batch's preset, one report per track and the end of the batch
+ * posted to the mailbox. The library is never touched here; the owner
+ * applies the results (wildchild_apply). */
+static void wildchild_batch(void *arg)
+{
+    WildBatch *b = arg;
+    CBApp     *app = b->app;
+    CBWildchildConfig wc;
+    cb_wildchild_config_default(&wc, b->preset);
+    for (int i = 0; i < b->nb; i++) {
+        CBWildchildProcessReport r = { 0 };
+        int ret = cb_wildchild_process_file(b->items[i].path, b->items[i].path, &wc, &r);
+        if (ret < 0)
+            cb_warn("wildchild: %s: %s", b->items[i].path, strerror(-ret));
+        WildMsg *m = malloc(sizeof(*m));
+        if (m) {
+            m->track_id = b->items[i].id;
+            m->preset = b->preset;
+            m->err = ret;
+            m->lufs = ret == 0 ? r.lufs_integrated : 0;
+            m->peak = ret == 0 ? r.true_peak_db : 0;
+            if (cb_mailbox_post(app->priv->wildchild_mb, m) < 0)
+                free(m);
+        }
+        free(b->items[i].path);
+    }
+    free(b->items);
+    WildMsg *end = malloc(sizeof(*end));
+    if (end) {
+        end->track_id = 0;  /* the end of the batch */
+        end->preset = 0;
+        end->err = 0;
+        end->lufs = 0;
+        end->peak = 0;
+        if (cb_mailbox_post(app->priv->wildchild_mb, end) < 0)
+            free(end);
+    }
+    free(b);
+}
+
+/* One track of the batch, done (owner thread): marked and refreshed
+ * (the marker rides the refresh; the id, the grid, the cues and the
+ * playlists stay), the word on the status bar. 0, or the refresh's -ERR. */
+static int wildchild_mark(CBApp *app, CBTrack *t, int preset, double lufs, double peak)
+{
+    snprintf(t->wc_preset, sizeof(t->wc_preset), "%s", cb_wildchild_preset_name(preset));
+    /* The file just changed under the measurements: they are stale (the
+     * refresh carries the zeros over and keeps the row honest). */
+    t->wc_lufs = t->wc_peak = 0;
+    int ret = cb_library_refresh_track(&app->lib, t);
+    if (ret < 0)
+        return ret;
+    char name[128];
+    cb_app_set_status(app, "Conditioned %s to %s: %g LUFS, peak %g dBTP",
+                      track_name(t, name, sizeof(name)), cb_wildchild_preset_name(preset),
+                      lufs, peak);
+    return 0;
+}
+
+/* A report of the batch, one per track (owner thread, cb_app_tick). */
+static void wildchild_apply(CBApp *app, WildMsg *m)
+{
+    if (!m->track_id) {  /* the end of the batch: the summary */
+        app->wildchild.running = false;
+        char extra[96];
+        int e = 0;
+        if (app->wildchild.missing)
+            e += snprintf(extra + e, sizeof(extra) - e, ", %d missing", app->wildchild.missing);
+        if (app->wildchild.failed)
+            e += snprintf(extra + e, sizeof(extra) - e, ", %d failed (%s)", app->wildchild.failed,
+                          strerror(-app->wildchild.last_err));
+        cb_app_set_status(app, "Conditioned %d track%s to %s%s", app->wildchild.done,
+                          app->wildchild.done == 1 ? "" : "s",
+                          cb_wildchild_preset_name(app->wildchild.preset), extra);
+        return;
+    }
+    CBTrack *t = cb_library_find_id(&app->lib, m->track_id);
+    if (!t)
+        return;  /* the row went while the batch ran */
+    if (m->err < 0) {
+        app->wildchild.failed++;
+        app->wildchild.last_err = m->err;
+        return;
+    }
+    if (wildchild_mark(app, t, m->preset, m->lufs, m->peak) < 0) {
+        app->wildchild.failed++;
+        app->wildchild.last_err = CB_ERROR(ENOMEM);
+        return;
+    }
+    app->wildchild.done++;
+}
+
+/* The batch's reports, one a track (owner thread, cb_app_tick). */
+static bool wildchild_tick(CBApp *app)
+{
+    CBAppPriv *priv = app->priv;
+    WildMsg   *m;
+    bool       changed = false;
+    while ((m = cb_mailbox_take(priv->wildchild_mb))) {
+        wildchild_apply(app, m);
+        free(m);
+        changed = true;
+    }
+    /* The end of the batch can be lost to an OOM on the worker's post
+     * (its malloc, or the mailbox's): the pool then reports the batch's
+     * thread gone while `running` still stands, and "Condition Tracks"
+     * would stay disabled until a restart. With the mailbox drained, a
+     * done pool is the end the owner never saw. */
+    if (app->wildchild.running && cb_pool_pending(priv->wildchild_pool) == 0) {
+        app->wildchild.running = false;
+        changed = true;
+    }
+    return changed;
+}
+
+/* The import's hook: the read-only half of Wildchild, the analyze of
+ * analyze/mutate. Measure `t`'s loudness and true peak and keep them on
+ * the row (the refresh carries them over; the id, the grid, the cues and
+ * the playlists stay). The file is never touched: the gain itself runs at
+ * the export (opt->gain), where the source is a read-only input and its
+ * measurement the ask's. -HUGE_VAL (a silent file) stores 0: unmeasured,
+ * and the export says so on its own. */
+static int wildchild_measure(CBApp *app, CBTrack *t)
+{
+    CBWildchildLoudness ls = { 0 };
+    int ret = cb_wildchild_analyse_file(t->path, NULL, &ls);
+    if (ret < 0) {
+        char name[128];
+        cb_warn("wildchild: %s: %s", track_name(t, name, sizeof(name)), strerror(-ret));
+        return ret;
+    }
+    t->wc_lufs = isfinite(ls.lufs_integrated) ? ls.lufs_integrated : 0.0;
+    t->wc_peak = isfinite(ls.true_peak_db) ? ls.true_peak_db : 0.0;
+    if ((ret = cb_library_refresh_track(&app->lib, t)) < 0)
+        return ret;
+    char name[128];
+    cb_app_set_status(app, "Measured %s: %.1f LUFS, peak %.1f dBTP",
+                      track_name(t, name, sizeof(name)), t->wc_lufs, t->wc_peak);
+    return 0;
+}
+#endif
+
+int cb_app_wildchild_measure(CBApp *app, CBTrack *t)
+{
+#ifndef CYANBOX_WILDCHILD
+    (void) app;
+    (void) t;
+    return 0;  /* the feature is off: never measured */
+#else
+    if (!t || t->missing)
+        return CB_ERROR(ENOENT);
+    if (!app->lib.cfg.wildchild_enabled)
+        return 0;
+    return wildchild_measure(app, t);
+#endif
+}
+
+int cb_app_wildchild_tracks(CBApp *app, const uint64_t *ids, int n)
+{
+#ifndef CYANBOX_WILDCHILD
+    (void) app;
+    (void) ids;
+    (void) n;
+    return 0;  /* the feature is off: never processed */
+#else
+    CBAppPriv *priv = app->priv;
+    if (n < 0 || (n && !ids) || !priv || !priv->wildchild_pool)
+        return CB_ERROR(EINVAL);
+    if (!n)
+        return 0;
+    if (app->wildchild.running)
+        return CB_ERROR(EBUSY);  /* one batch at a time */
+
+    int preset = CB_CLAMP(app->lib.cfg.wildchild_preset, 0, 2);
+    WildItem *items = calloc((size_t)n, sizeof(*items));
+    if (!items)
+        return CB_ERROR(ENOMEM);
+    int nb = 0, missing = 0;
+    for (int i = 0; i < n; i++) {
+        CBTrack *t = cb_library_find_id(&app->lib, ids[i]);
+        if (!t)
+            continue;
+        if (t->missing) {
+            missing++;
+            continue;
+        }
+        char *p = cb_strdup(t->path);
+        if (!p) {
+            while (nb)
+                free(items[--nb].path);
+            free(items);
+            return CB_ERROR(ENOMEM);
+        }
+        items[nb].id = t->id;
+        items[nb].path = p;
+        nb++;
+    }
+    if (!nb) {
+        free(items);
+        return 0;  /* nothing present to run */
+    }
+    WildBatch *b = malloc(sizeof(*b));
+    if (!b) {
+        while (nb)
+            free(items[--nb].path);
+        free(items);
+        return CB_ERROR(ENOMEM);
+    }
+    b->app = app;
+    b->preset = preset;
+    b->items = items;
+    b->nb = nb;
+
+    app->wildchild.running = true;
+    app->wildchild.preset = preset;
+    app->wildchild.total = nb;
+    app->wildchild.done = 0;
+    app->wildchild.failed = 0;
+    app->wildchild.missing = missing;
+    app->wildchild.last_err = 0;
+    cb_app_set_status(app, "Conditioning %d track%s with %s...", nb, nb == 1 ? "" : "s",
+                      cb_wildchild_preset_name(preset));
+    if (cb_pool_submit(priv->wildchild_pool, wildchild_batch, b) < 0) {
+        while (nb)
+            free(items[--nb].path);
+        free(items);
+        free(b);
+        app->wildchild.running = false;
+        return CB_ERROR(ENOMEM);
+    }
+    return 0;
+#endif
+}
+
 int cb_app_analyse_track(CBApp *app, CBTrack *t, unsigned what, bool force)
 {
     if (!t)
@@ -2033,7 +2322,13 @@ int cb_app_add_path(CBApp *app, const char *path)
     int queued = 0;
     for (size_t i = 0; i < ctx.ids.nb; i++) {
         CBTrack *t = cb_library_find_id(&app->lib, *(uint64_t *)cb_array_at(&ctx.ids, i));
-        if (t && queue_analysis(app, t, CB_ANALYSE_ALL, false, false) > 0)
+        if (!t)
+            continue;
+        /* Wildchild's measure (read-only: the file stays as it is, the
+         * row keeps the loudness the export's gain will work from); a
+         * failure is already warned, and the import goes on. */
+        cb_app_wildchild_measure(app, t);
+        if (queue_analysis(app, t, CB_ANALYSE_ALL, false, false) > 0)
             queued++;
     }
 
@@ -2300,6 +2595,8 @@ static void *export_main(void *arg)
         opt.prune = ej->prune;
         opt.ignore_unsynced = ej->ignore_unsynced;
         opt.format = ej->format;
+        opt.gain = ej->gain;
+        opt.gain_preset = ej->gain_preset;
         opt.dry_run = ej->dry_run;
         opt.stats = &ej->stats;
         ret = cb_export(ej->lib, ej->dest, &opt, export_progress, ej);
@@ -2406,6 +2703,8 @@ static void export_run(CBApp *app, bool dry_run)
     ej->prune = dry_run || es->prune;
     ej->ignore_unsynced = es->ignore_unsynced;
     ej->format = es->format;
+    ej->gain = es->gain;
+    ej->gain_preset = es->gain_preset;
     ej->dry_run = dry_run;
     ej->mb = priv->export_mb;
     ej->cancel = &priv->export_cancel;
@@ -2977,9 +3276,21 @@ static int history_tracks(CBApp *app)
         free(set_of);
         return ret < 0 ? ret : CB_ERROR(ENOMEM);
     }
+    HistorySession *sessions = NULL;
+    int nb_sessions = 0;
     int nb_sets = 0, n = 0;
     for (int i = 0; i < nb; i++) {
-        if (!i || h[i].played_at - h[i - 1].played_at > CB_APP_HISTORY_GAP) {
+        /* A CDJ session's rows are their own block (the view's separators
+         * go between sessions and sets, not inside one); the rest, the
+         * decks' and the manual's, breaks on the gap as before. */
+        bool brk = !i;
+        if (i) {
+            if (h[i].session[0] || h[i - 1].session[0])
+                brk = strcmp(h[i].session, h[i - 1].session) != 0;
+            else
+                brk = h[i].played_at - h[i - 1].played_at > CB_APP_HISTORY_GAP;
+        }
+        if (brk) {
             sets[2 * nb_sets] = sets[2 * nb_sets + 1] = h[i].played_at;
             nb_sets++;
         }
@@ -2991,11 +3302,93 @@ static int history_tracks(CBApp *app)
             continue;
         ids[n] = h[i].track_id;
         entries[n] = h[i].id;
-        set_of[n++] = nb_sets - 1;
+        set_of[n] = nb_sets - 1;
+        /* The session the row is of (the tree's nodes and the view's
+         * filter); its rows join it in the order they were played, which
+         * the table's order already is (the play's id is the insertion
+         * order, and the table's is time then id). */
+        if (h[i].session[0]) {
+            int si = -1;
+            for (int m = 0; m < nb_sessions; m++)
+                if (!strcmp(sessions[m].name, h[i].session))
+                    si = m;
+            if (si < 0) {
+                HistorySession *ns = realloc(sessions, (size_t)(nb_sessions + 1) * sizeof(*ns));
+                if (!ns) {
+                    ret = CB_ERROR(ENOMEM);
+                    goto sessions_done;
+                }
+                sessions = ns;
+                char *nm = cb_strdup(h[i].session);
+                if (!nm) {
+                    ret = CB_ERROR(ENOMEM);
+                    goto sessions_done;
+                }
+                sessions[nb_sessions] =
+                    (HistorySession) { .name = nm, .started = h[i].played_at };
+                si = nb_sessions++;
+            }
+            HistorySession *ss = &sessions[si];
+            int *nrw = realloc(ss->rows, (size_t)(ss->nb_rows + 1) * sizeof(*nrw));
+            if (nrw) {
+                int64_t *ne = realloc(ss->entries, (size_t)(ss->nb_rows + 1) * sizeof(*ne));
+                if (!ne) {
+                    free(nrw);
+                    ret = CB_ERROR(ENOMEM);
+                    goto sessions_done;
+                }
+                nrw[ss->nb_rows] = n;
+                ne[ss->nb_rows] = h[i].id;
+                ss->rows = nrw;
+                ss->entries = ne;
+                ss->nb_rows++;
+            } else {
+                ret = CB_ERROR(ENOMEM);
+                goto sessions_done;
+            }
+            ss->started = CB_MIN(ss->started, h[i].played_at);
+            ss->ended = CB_MAX(ss->ended, end);
+        }
+        n++;
+    }
+sessions_done:
+    if (ret < 0) {
+        for (int m = 0; m < nb_sessions; m++) {
+            free(sessions[m].name);
+            free(sessions[m].rows);
+            free(sessions[m].entries);
+        }
+        free(sessions);
+        free(h);
+        free(ids);
+        free(entries);
+        free(set_of);
+        free(sets);
+        return ret;
     }
     for (int s = 0; s + 1 < nb_sets; s++)
         sets[2 * s + 1] = CB_MIN(sets[2 * s + 1], sets[2 * s + 2]);
+    /* Newest session first, a same end by name (the tree's order). */
+    for (int a = 0; a + 1 < nb_sessions; a++) {
+        for (int b = a + 1; b < nb_sessions; b++) {
+            int c = (sessions[a].ended > sessions[b].ended) -
+                    (sessions[a].ended < sessions[b].ended);
+            if (!c)
+                c = strcmp(sessions[a].name, sessions[b].name);
+            if (c < 0) {
+                HistorySession tmp = sessions[a];
+                sessions[a] = sessions[b];
+                sessions[b] = tmp;
+            }
+        }
+    }
     free(h);
+    for (int i = 0; i < priv->nb_history_sessions; i++) {
+        free(priv->history_sessions[i].name);
+        free(priv->history_sessions[i].rows);
+        free(priv->history_sessions[i].entries);
+    }
+    free(priv->history_sessions);
     free(priv->history);
     free(priv->history_entry);
     free(priv->history_set);
@@ -3006,8 +3399,50 @@ static int history_tracks(CBApp *app)
     priv->nb_history = n;
     priv->history_sets = sets;
     priv->nb_history_sets = nb_sets;
+    priv->history_sessions = sessions;
+    priv->nb_history_sessions = nb_sessions;
     priv->history_generation = lib->generation;
     return n;
+}
+
+int cb_app_history_nb_sessions(CBApp *app)
+{
+    return history_tracks(app) >= 0 ? app->priv->nb_history_sessions : 0;
+}
+
+bool cb_app_history_session(CBApp *app, int i, const char **name, int *count,
+                            int64_t *started, int64_t *ended)
+{
+    if (history_tracks(app) < 0 || i < 0 || i >= app->priv->nb_history_sessions)
+        return false;
+    const HistorySession *s = &app->priv->history_sessions[i];
+    if (name)
+        *name = s->name;
+    if (count)
+        *count = s->nb_rows;
+    if (started)
+        *started = s->started;
+    if (ended)
+        *ended = s->ended;
+    return true;
+}
+
+void cb_app_show_history_session(CBApp *app, const char *name)
+{
+    free(app->current_album);
+    app->current_album = NULL;
+    free(app->current_album_artist);
+    app->current_album_artist = NULL;
+    app->current_playlist = NULL;
+    app->current_tag_list = false;
+    app->current_history = true;
+    free(app->current_history_session);
+    app->current_history_session = cb_strdup(name);
+    /* The session's plays in the order they were played: the numbers
+     * count up, not down as the whole History does. */
+    app->sort_column = -1;
+    app->sort_descending = false;
+    cb_app_rebuild_rows(app);
 }
 
 bool cb_app_history_row(CBApp *app, int row, int64_t *entry, int *set)
@@ -3017,6 +3452,19 @@ bool cb_app_history_row(CBApp *app, int row, int64_t *entry, int *set)
         return false;
     /* `#` numbers the rows in the History's own order: the play's place. */
     uint32_t k = app->row_numbers[row] - 1;
+    if (app->current_history_session) {
+        const HistorySession *ss = NULL;
+        for (int i = 0; i < app->priv->nb_history_sessions; i++)
+            if (!strcmp(app->priv->history_sessions[i].name, app->current_history_session))
+                ss = &app->priv->history_sessions[i];
+        if (!ss || k >= (uint32_t)ss->nb_rows)
+            return false;
+        if (entry)
+            *entry = ss->entries[k];
+        if (set)
+            *set = app->priv->history_set[ss->rows[k]];
+        return true;
+    }
     if (k >= (uint32_t)app->priv->nb_history)
         return false;
     if (entry)
@@ -3028,8 +3476,7 @@ bool cb_app_history_row(CBApp *app, int row, int64_t *entry, int *set)
 
 bool cb_app_history_set_times(CBApp *app, int set, int64_t *started, int64_t *ended)
 {
-    if (!app->link_state.enabled || history_tracks(app) < 0 || set < 0 ||
-        set >= app->priv->nb_history_sets)
+    if (history_tracks(app) < 0 || set < 0 || set >= app->priv->nb_history_sets)
         return false;
     *started = app->priv->history_sets[2 * set];
     *ended = app->priv->history_sets[2 * set + 1];
@@ -3038,8 +3485,6 @@ bool cb_app_history_set_times(CBApp *app, int set, int64_t *started, int64_t *en
 
 int cb_app_history_count(CBApp *app)
 {
-    if (!app->link_state.enabled)
-        return 0;
     int n = history_tracks(app);
     return CB_MAX(n, 0);
 }
@@ -3050,6 +3495,8 @@ static void leave_history(CBApp *app)
     if (!app->current_history)
         return;
     app->current_history = false;
+    free(app->current_history_session);
+    app->current_history_session = NULL;
     if (app->sort_column < 0 && app->sort_descending)
         app->sort_descending = false;
 }
@@ -3114,7 +3561,20 @@ void cb_app_rebuild_rows(CBApp *app)
         free(v);
     } else if (!pl && app->current_history && history_tracks(app) >= 0) {
         const CBAppPriv *hp = app->priv;
-        if ((tag_ids = malloc((size_t)CB_MAX(hp->nb_history, 1) * sizeof(*tag_ids)))) {
+        if (app->current_history_session) {
+            /* One session's plays, in the order they were played; the
+             * session gone (its tracks all left the library): the rows,
+             * none. */
+            const HistorySession *ss = NULL;
+            for (int i = 0; i < hp->nb_history_sessions; i++)
+                if (!strcmp(hp->history_sessions[i].name, app->current_history_session))
+                    ss = &hp->history_sessions[i];
+            if (ss && (tag_ids = malloc((size_t)CB_MAX(ss->nb_rows, 1) * sizeof(*tag_ids)))) {
+                nb_tags = ss->nb_rows;
+                for (int i = 0; i < ss->nb_rows; i++)
+                    tag_ids[i] = hp->history[ss->rows[i]];
+            }
+        } else if ((tag_ids = malloc((size_t)CB_MAX(hp->nb_history, 1) * sizeof(*tag_ids)))) {
             nb_tags = hp->nb_history;
             memcpy(tag_ids, hp->history, (size_t)nb_tags * sizeof(*tag_ids));
         }
@@ -3546,19 +4006,20 @@ void cb_app_show_tag_list(CBApp *app)
 
 void cb_app_show_history(CBApp *app)
 {
-    if (!app->link_state.enabled)
-        return;
     free(app->current_album);
     app->current_album = NULL;
     free(app->current_album_artist);
     app->current_album_artist = NULL;
     app->current_playlist = NULL;
     app->current_tag_list = false;
-    if (!app->current_history) {
-        app->current_history = true;
-        app->sort_column = -1;
-        app->sort_descending = true;
-    }
+    app->current_history = true;
+    /* The whole History is always the latest first, whatever the view it
+     * came off (a session's plays are the order they were played). */
+    app->sort_column = -1;
+    app->sort_descending = true;
+    /* The whole History, not one session's plays. */
+    free(app->current_history_session);
+    app->current_history_session = NULL;
     cb_app_rebuild_rows(app);
 }
 
@@ -3588,6 +4049,14 @@ int cb_app_create(CBApp *app, const char *library_root, const CBPlayerOptions *p
     int ret = cb_mailbox_create(&priv->export_mb);
     if (ret < 0)
         goto fail;
+#ifdef CYANBOX_WILDCHILD
+    ret = cb_pool_create(&priv->wildchild_pool, 1, "wildchild");
+    if (ret < 0)
+        goto fail;
+    ret = cb_mailbox_create(&priv->wildchild_mb);
+    if (ret < 0)
+        goto fail;
+#endif
 
     /* Opening also checks which files went missing. */
     ret = cb_library_open(&app->lib, library_root);
@@ -3643,6 +4112,8 @@ int cb_app_create(CBApp *app, const char *library_root, const CBPlayerOptions *p
     }
     app->wave_palette = palette_of(cfg);
     app->export_state.format = cfg->export_format;
+    app->export_state.gain = cfg->export_gain;
+    app->export_state.gain_preset = cfg->export_gain_preset;
     app->sort_column = -1;
     app->rows_dirty = true;
 
@@ -3744,6 +4215,16 @@ void cb_app_destroy(CBApp *app)
     free(priv->history_entry);
     free(priv->history_set);
     free(priv->history_sets);
+    for (int i = 0; i < priv->nb_history_sessions; i++) {
+        free(priv->history_sessions[i].name);
+        free(priv->history_sessions[i].rows);
+        free(priv->history_sessions[i].entries);
+    }
+    free(priv->history_sessions);
+    priv->history_sessions = NULL;
+    priv->nb_history_sessions = 0;
+    free(app->current_history_session);
+    app->current_history_session = NULL;
     cb_array_free(&priv->albums);
     cb_array_free(&priv->album_artists);
     cb_array_free(&priv->artist_spans);
@@ -3762,6 +4243,17 @@ void cb_app_destroy(CBApp *app)
     free(priv->export_playlists);
     if (priv->export_mb)
         cb_mailbox_destroy(priv->export_mb);
+#ifdef CYANBOX_WILDCHILD
+    if (priv->wildchild_pool) {
+        /* The batch's thread: wait for it to let go of its reports, then
+         * take the ones the owner never will. */
+        cb_pool_destroy(priv->wildchild_pool);
+        WildMsg *m;
+        while ((m = cb_mailbox_take(priv->wildchild_mb)))
+            free(m);
+        cb_mailbox_destroy(priv->wildchild_mb);
+    }
+#endif
     free(priv);
     app->priv = NULL;
 }
@@ -3804,6 +4296,10 @@ bool cb_app_tick(CBApp *app)
         changed = true;
     if (drain_jobs(app, app->jobs, RESULTS_PER_TICK))
         changed = true;
+#ifdef CYANBOX_WILDCHILD
+    if (wildchild_tick(app))
+        changed = true;
+#endif
 
     if (export_tick(app))
         changed = true;

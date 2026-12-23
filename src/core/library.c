@@ -38,6 +38,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "cyanbox/audio.h"
@@ -277,6 +278,9 @@ static void bind_file(CBDb *db, sqlite3_stmt *st, int p, const CBTrack *t, const
         cb_db_bind_text(db, st, p++, *meta_str(&t->file_meta, i));
     for (int i = 0; i < NB_TAG_INT; i++)
         cb_db_bind_int(db, st, p++, *meta_int(&t->file_meta, i));
+    cb_db_bind_text(db, st, p++, t->wc_preset);
+    cb_db_bind_double(db, st, p++, finite_or_zero(t->wc_lufs));
+    cb_db_bind_double(db, st, p++, finite_or_zero(t->wc_peak));
 }
 
 /* The model's colour probabilities as the ml_colors column holds them:
@@ -504,6 +508,9 @@ static int track_from_row(sqlite3_stmt *st, CBTrack **out)
         *meta_str(&t->file_meta, i) = cb_db_column_text(st, c++, &err);
     for (int i = 0; i < NB_TAG_INT; i++)
         *meta_int(&t->file_meta, i) = sqlite3_column_int(st, c++);
+    column_copy(st, c++, t->wc_preset, sizeof(t->wc_preset));
+    t->wc_lufs = sqlite3_column_double(st, c++);
+    t->wc_peak = sqlite3_column_double(st, c++);
 
     if (!err)
         err = cb_meta_copy(&t->meta, &t->file_meta);
@@ -1528,6 +1535,13 @@ int cb_library_refresh_track(CBLibrary *lib, CBTrack *t)
      * or one imported while import.comment was on) stays. */
     if (!p.comment && (ret = cb_meta_set(&p.t->file_meta.comment, t->file_meta.comment)) < 0)
         goto end;
+    /* The wildchild marker and the measured loudness are the row's, not the
+     * file's: the re-probe does not know them, so they are carried over.
+     * (The caller zeros the measurements it wants gone: a file the
+     * Condition action just rewrote is not the one that was measured.) */
+    snprintf(p.t->wc_preset, sizeof(p.t->wc_preset), "%s", t->wc_preset);
+    p.t->wc_lufs = t->wc_lufs;
+    p.t->wc_peak = t->wc_peak;
 
     ret = cb_db_begin(lib->db);
     if (ret < 0)
@@ -1644,7 +1658,8 @@ int cb_library_plays(CBLibrary *lib, CBPlay **out, int *nb)
     return 0;
 }
 
-int cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, int player)
+int cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, int player,
+                           const char *session)
 {
     if (cb_library_index_of(lib, t) < 0)
         return CB_ERROR(ENOENT);
@@ -1652,6 +1667,7 @@ int cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, 
     cb_db_bind_int(lib->db, st, 1, (int64_t)t->id);
     cb_db_bind_int(lib->db, st, 2, played_at);
     cb_db_bind_int(lib->db, st, 3, player);
+    cb_db_bind_text(lib->db, st, 4, session ? session : "");
     int ret = cb_db_done(lib->db, st, t->path);
     if (ret >= 0)
         cb_core_changed(lib, t->id);
@@ -1662,7 +1678,7 @@ int cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb)
 {
     *out = NULL;
     *nb = 0;
-    sqlite3_stmt *st = cb_db_prepare(lib->db, "SELECT id, track_id, played_at, player "
+    sqlite3_stmt *st = cb_db_prepare(lib->db, "SELECT id, track_id, played_at, player, session "
                                               "FROM deck_history ORDER BY played_at, id");
     if (!st)
         return CB_ERROR(EIO);
@@ -1670,25 +1686,113 @@ int cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb)
     cb_array_init(&a, sizeof(CBHistoryEntry));
     int ret;
     while ((ret = cb_db_row(lib->db, st, "reading the history")) > 0) {
+        const unsigned char *s = sqlite3_column_text(st, 4);
         CBHistoryEntry e = {
             .id        = sqlite3_column_int64(st, 0),
             .track_id  = (uint64_t)sqlite3_column_int64(st, 1),
             .played_at = sqlite3_column_int64(st, 2),
             .player    = sqlite3_column_int(st, 3),
+            /* The CDJ session the row came off, "" the decks' and the
+             * manual adds. */
+            .session   = cb_strdup(s ? (const char *)s : ""),
         };
-        if (!cb_array_push(&a, &e)) {
+        if (!e.session || !cb_array_push(&a, &e)) {
+            free(e.session);
             ret = CB_ERROR(ENOMEM);
             break;
         }
     }
     sqlite3_finalize(st);
     if (ret < 0) {
+        for (size_t i = 0; i < a.nb; i++)
+            free(((CBHistoryEntry *)a.data)[i].session);
         cb_array_free(&a);
         return ret;
     }
     *out = a.data;
     *nb = (int)a.nb;
     return 0;
+}
+
+int cb_library_history_export_text(const CBLibrary *lib, const char *path, const char *session)
+{
+    char *abs = cb_path_abs(path);
+    if (!abs)
+        return CB_ERROR(ENOENT);
+    CBHistoryEntry *entries = NULL;
+    char *text = NULL;
+    size_t size = 0;
+    int nb = 0;
+    int ret = cb_library_history((CBLibrary *)lib, &entries, &nb);
+    if (ret < 0)
+        goto out;
+
+    /* One session's rows when `session` is non-empty, the whole otherwise. */
+    const bool one = session && session[0];
+    int matched = 0;
+    for (int i = 0; i < nb; i++)
+        if (!one || !strcmp(entries[i].session, session))
+            matched++;
+
+    /* Nothing to back up: no plays yet, or the session no one played. */
+    if (matched == 0) {
+        ret = CB_ERROR(ENOENT);
+        goto out;
+    }
+
+    FILE *f = open_memstream(&text, &size);
+    if (!f) {
+        ret = CB_ERROR(ENOMEM);
+        goto out;
+    }
+    {
+        time_t now = time(NULL);
+        struct tm stamp;
+        localtime_r(&now, &stamp);
+        char when[32];
+        strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &stamp);
+        fprintf(f, "# cyanbox history\n");
+        fprintf(f, "# exported   %s\n", when);
+        fprintf(f, "# scope      %s\n", one ? "session" : "all");
+        if (one)
+            fprintf(f, "# session    %s\n", session);
+        fprintf(f, "# entries    %d\n", matched);
+        fprintf(f, "#\n");
+        fprintf(f, "# <played (local)>  <deck>  [<session>]  <artist - title>\n");
+        fprintf(f, "#   <file path>\n");
+        for (int i = 0; i < nb; i++) {
+            CBHistoryEntry *e = &entries[i];
+            if (one && strcmp(e->session, session))
+                continue;
+            const CBTrack *t = cb_library_find_id(lib, e->track_id);
+            struct tm pt;
+            localtime_r(&e->played_at, &pt);
+            char pw[32];
+            strftime(pw, sizeof(pw), "%Y-%m-%d %H:%M:%S", &pt);
+            char deck[16];
+            if (e->player > 0)
+                snprintf(deck, sizeof(deck), "deck%d", e->player);
+            else
+                snprintf(deck, sizeof(deck), "hand");
+            char display[512];
+            const char *title = t ? cb_track_display(t, display, sizeof(display)) : "(unknown track)";
+            fprintf(f, "%s  %-7s  [%s]  %s\n", pw, deck, e->session[0] ? e->session : "-", title);
+            fprintf(f, "  %s\n", t ? t->path : "(unknown track)");
+        }
+        if (fclose(f))
+            ret = CB_ERROR(ENOMEM);
+    }
+    if (ret >= 0)
+        ret = cb_file_write_atomic(abs, text, size);
+    if (ret < 0)
+        cb_err("cannot write %s: %s", abs, strerror(-ret));
+out:
+    free(text);
+    for (int i = 0; i < nb; i++)
+        free(entries[i].session);
+    free(entries);
+    free(abs);
+    return ret;
 }
 
 int cb_library_history_remove(CBLibrary *lib, uint64_t track_id)
@@ -1708,6 +1812,20 @@ int cb_library_history_remove_entry(CBLibrary *lib, int64_t id)
 {
     sqlite3_stmt *st = cb_db_stmt(lib->db, CB_STMT_HISTORY_DELETE_ENTRY);
     cb_db_bind_int(lib->db, st, 1, id);
+    int ret = cb_db_row(lib->db, st, "the history");
+    if (ret <= 0)
+        return ret;
+    uint64_t track_id = (uint64_t)sqlite3_column_int64(st, 0);
+    sqlite3_reset(st);
+    cb_core_changed(lib, track_id);
+    return 1;
+}
+
+int cb_library_history_set_session(CBLibrary *lib, int64_t id, const char *session)
+{
+    sqlite3_stmt *st = cb_db_stmt(lib->db, CB_STMT_HISTORY_SESSION);
+    cb_db_bind_int(lib->db, st, 1, id);
+    cb_db_bind_text(lib->db, st, 2, session ? session : "");
     int ret = cb_db_row(lib->db, st, "the history");
     if (ret <= 0)
         return ret;

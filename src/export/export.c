@@ -57,11 +57,14 @@
  *    under the library's root, wherever those are; its walk follows no
  *    link and does not leave the stick's file system. */
 
+#include "config.h"
 #include "cyanbox/export.h"
+#include "cyanbox/wildchild.h"
 
 #include <dirent.h>
 #include <fcntl.h>
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -114,6 +117,11 @@ typedef struct Ctx {
      * (PutJob); the jobs of the stage, checked by puts_wait. */
     CBThreadPool           *pool;
     CBArray                 puts;       /* PutJob * */
+    /* opt->gain's staging area (the system's temporary directory, the
+     * local disk, never the stick): the chain's renders land there
+     * whole, and the encoder reads them before the stick write; gone
+     * with the export, whatever it ends with. */
+    char                   *stage_dir;
 } Ctx;
 
 static void reportf(Ctx *c, const char *stage, const char *fmt, ...) CB_PRINTF(3, 4);
@@ -486,10 +494,19 @@ static const Made *record_find(const Record *r, const char *path)
     return NULL;
 }
 
-static void spec_of(const CBPlanEncode *e, char out[48])
+static void spec_of(const CBPlanEncode *e, const CBExportOptions *opt, char out[48])
 {
-    static const char *const names[] = { "flac", "wav", "mp3" };
-    snprintf(out, 48, "%s/16/%d/%d", names[CB_CLAMP(e->format, 0, 2)], CB_ENCODE_RATE, e->channels);
+    static const char *const names[] = { "flac", "wav", "mp3", "aiff" };
+    snprintf(out, 48, "%s/16/%d/%d", names[CB_CLAMP(e->format, 0, (int)CB_ARRAY_ELEMS(names) - 1)],
+             CB_ENCODE_RATE, e->channels);
+#ifdef CYANBOX_WILDCHILD
+    /* The gain pass is part of the file's identity: a stick built with
+     * gain (this preset) is rebuilt when it turns off or the preset
+     * changes, and vice versa. A NULL opt is a probe with no options (a
+     * space estimate), and probes the files as they are. */
+    if (opt && opt->gain)
+        snprintf(out + strlen(out), 48 - strlen(out), "/wc/%d", CB_CLAMP(opt->gain_preset, 0, 2));
+#endif
 }
 
 /* The stick's record; empty when it has none or it does not read. */
@@ -619,12 +636,12 @@ static int flac_of(const Made *m, int rate, int channels, int bits, CBFlacInfo *
  * is the one it was made of; when the source is the file on the stick
  * itself (a track added from the stick), its size and time are the
  * output's, so the record and the file's size alone say it. */
-static bool on_stick(int root, const Record *r, const CBPlanTrack *t)
+static bool on_stick(int root, const Record *r, const CBPlanTrack *t, const CBExportOptions *opt)
 {
     const Made *m = record_find(r, t->usb_path);
     char spec[48];
     struct stat a, b;
-    spec_of(&t->encode, spec);
+    spec_of(&t->encode, opt, spec);
     /* The plan's target is the track's own source file (a track added from
      * the stick): the audio is already in place, so it is kept, never
      * re-encoded over the file being read. Without a record this is the
@@ -995,7 +1012,8 @@ static int64_t stick_size(int root, const char *stick_path)
     return root >= 0 && cb_stick_stat(root, stick_path, &st) >= 0 && S_ISREG(st.st_mode) ? st.st_size : 0;
 }
 
-int64_t cb_export_space_needed(const CBPlan *plan, const char *dest, int64_t cluster)
+int64_t cb_export_space_needed(const CBPlan *plan, const char *dest, int64_t cluster,
+                               const CBExportOptions *opt)
 {
     cluster = CB_MAX(cluster, 1);
     int64_t need = DB_RESERVE;
@@ -1005,7 +1023,7 @@ int64_t cb_export_space_needed(const CBPlan *plan, const char *dest, int64_t clu
     record_read(root, &rec);
     for (int i = 0; i < plan->nb_tracks; i++) {
         const CBPlanTrack *t = &plan->tracks[i];
-        if (!on_stick(root, &rec, t))
+        if (!on_stick(root, &rec, t, opt))
             account(t->file_size, stick_size(root, t->usb_path), cluster, &need);
         /* The analysis files, counted as if rewritten: the waveform details
          * take 1 + 2 bytes (.EXT) and 3 bytes (.2EX) a column at 150
@@ -1291,7 +1309,7 @@ static int checks(Ctx *c, const CBPlan *plan, const bool *skip)
 
     struct statvfs vfs;
     int64_t cluster = statvfs(c->dest, &vfs) == 0 && vfs.f_frsize ? (int64_t)vfs.f_frsize : 4096;
-    int64_t need = cb_export_space_needed(plan, c->dest, cluster);
+    int64_t need = cb_export_space_needed(plan, c->dest, cluster, c->opt);
     int64_t free_bytes = cb_fs_free_bytes(c->dest);
     char need_text[32], free_text[32];
     size_text(need, need_text, sizeof(need_text));
@@ -1743,6 +1761,71 @@ static int64_t enc_seek(void *opaque, int64_t off, int whence)
     return off;
 }
 
+#ifdef CYANBOX_WILDCCHILD
+/* The gain's staging area: a directory in the system's temporary
+ * directory (the local disk, never the stick). The chain's renders land
+ * there whole (cb_wildchild_stage, renamed into place), and the encoder
+ * reads them back before the stick write. */
+static char *stage_dir_new(void)
+{
+    const char *base = getenv("TMPDIR");
+    char *d = cb_asprintf("%s/cyanbox-export-XXXXXX", (base && *base) ? base : "/tmp");
+    if (!d)
+        return NULL;
+    if (!mkdtemp(d)) {
+        free(d);
+        return NULL;
+    }
+    return d;
+}
+
+static void stage_dir_free(char *d)
+{
+    if (!d)
+        return;
+    DIR *dir = opendir(d);
+    if (dir) {
+        struct dirent *e;
+        while ((e = readdir(dir))) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+                continue;
+            char *p = cb_asprintf("%s/%s", d, e->d_name);
+            if (p) {
+                unlink(p);
+                free(p);
+            }
+        }
+        closedir(dir);
+    }
+    rmdir(d);
+    free(d);
+}
+
+/* The build log's manifest line: what the pass did to the track, so what
+ * hit the stick is auditable (the ask, the gain applied, the cap that
+ * held it, the output's loudness). */
+static void gain_report(Ctx *c, const CBPlanTrack *t, const CBWildchildStage *stg,
+                        const CBWildchildConfig *wc)
+{
+    char name[512];
+    cb_track_display(t->track, name, sizeof name);
+    const double ask = wc->target_lufs - stg->in.lufs_integrated;
+    const double got = stg->chain.makeup_gain_db;
+    if (isfinite(ask)) {
+        const char *cap = "the ask";
+        if (got < ask - 0.005) {
+            const double hr = wc->true_peak_dbtp - stg->in.true_peak_db;
+            cap = hr < wc->max_boost_db ? "the headroom" : "the max boost";
+        }
+        reportf(c, "gain", "%s: %+.1f dB applied (the ask %+.1f, %s) -> %g LUFS, %g dBTP",
+                name, got, ask, cap, stg->chain.lufs_integrated, stg->chain.true_peak_db);
+    } else {
+        reportf(c, "gain", "%s: a silent source, %g dBTP -> %g LUFS", name,
+                stg->in.true_peak_db, stg->chain.lufs_integrated);
+    }
+}
+#endif /* CYANBOX_WILDCCHILD */
+
 static int produce_encode(Audio *a, int i)
 {
     const CBPlanTrack *t = &a->plan->tracks[i];
@@ -1752,15 +1835,50 @@ static int produce_encode(Audio *a, int i)
     a->fill = 0;
     if (!(a->buf = block()))
         return CB_ERROR(ENOMEM);
+
+    /* The gain pass, strictly inside the export: the source decoded
+     * read-only, the chain in memory, the render staged whole before the
+     * stick's file is opened. A failure here (a bad preset, the limiter,
+     * a crash) fails the track before P_OPEN: the stick's file is never
+     * touched, and the source file never is. */
+    char *staged = NULL;
+#ifdef CYANBOX_WILDCCHILD
+    if (a->c->opt->gain) {
+        staged = cb_asprintf("%s/enc-%d.wav", a->c->stage_dir, i);
+        if (!staged) {
+            free(a->buf);
+            a->buf = NULL;
+            return CB_ERROR(ENOMEM);
+        }
+        CBWildchildConfig wc;
+        cb_wildchild_config_default(&wc, a->c->opt->gain_preset);
+        CBWildchildStage stg = { 0 };
+        const int r = cb_wildchild_stage(t->source, staged, &wc, &stg);
+        if (r < 0) {
+            free(staged);
+            free(a->buf);
+            a->buf = NULL;
+            return r;
+        }
+        gain_report(a->c, t, &stg, &wc);
+    }
+#endif /* CYANBOX_WILDCCHILD */
+
     int ret = put_piece(a, (Piece) { .kind = P_OPEN, .track = i });
-    /* A WAV's size known before it is written: the plan's frames. */
+    /* A WAV's or AIFF's size known before it is written: the plan's
+     * frames. The staged render is the source's audio (the gain's), the
+     * tags still the source's, read from the source file. */
     CBEncodeOptions o = {
         .format = e->format, .channels = e->channels, .tags = e->format != CB_ENCODE_WAV,
-        .frames = e->format == CB_ENCODE_WAV ? t->total_samples : 0,
+        .tags_from = staged ? t->source : NULL,
+        .frames = e->format == CB_ENCODE_WAV || e->format == CB_ENCODE_AIFF ? t->total_samples : 0,
         .write = enc_write, .seek = enc_seek, .opaque = a, .cancelled = stopped,
     };
     if (ret >= 0)
-        ret = cb_encode(t->source, &o, &a->learnt[i].enc);
+        ret = cb_encode(staged ? staged : t->source, &o, &a->learnt[i].enc);
+#ifdef CYANBOX_WILDCCHILD
+    free(staged);
+#endif
     if (ret >= 0 && a->fill) {
         ret = put_piece(a, (Piece) { .kind = P_DATA, .track = i, .offset = a->buf_off,
                                      .data = a->buf, .len = a->fill });
@@ -1936,7 +2054,8 @@ static int write_audio(Ctx *c, CBPlan *plan, const bool *skip, const Record *old
 /* What the files written taught: each track's size and frames, what its
  * PVB2 or PVBR tag is made of; the record of what is encoded, kept for
  * the next export. */
-static int learn(CBPlan *plan, const bool *skip, const Record *old, Learnt *learnt, Record *now)
+static int learn(CBPlan *plan, const bool *skip, const Record *old, Learnt *learnt, Record *now,
+                 const CBExportOptions *opt)
 {
     for (int i = 0; i < plan->nb_tracks; i++) {
         CBPlanTrack *t = &plan->tracks[i];
@@ -1959,10 +2078,20 @@ static int learn(CBPlan *plan, const bool *skip, const Record *old, Learnt *lear
             struct stat st;
             const CBEncoded *e = &l->enc;
             *m = (Made) { .path = cb_strdup(t->usb_path), .size = e->size, .frames = e->frames };
-            spec_of(&t->encode, m->spec);
+            spec_of(&t->encode, opt, m->spec);
             if (stat(t->source, &st) == 0) {
                 m->src_size = st.st_size;
                 m->src_mtime = st.st_mtime;
+                /* Not encoded this run: what is on the stick was kept by
+                 * on_stick, a copy of the source's bytes (or the source
+                 * itself, when it lives on the stick). The file there is
+                 * the source, so the record and the track's numbers are
+                 * the file's own; left zero they make the duration zero
+                 * and the .DAT an empty grid. */
+                if (m->size == 0)
+                    m->size = st.st_size;
+                if (m->frames == 0 && t->probe.total_samples > 0)
+                    m->frames = t->probe.total_samples;
             }
             if (t->encode.format == CB_ENCODE_FLAC) {
                 seeks_of(&e->flac, m);
@@ -1976,9 +2105,11 @@ static int learn(CBPlan *plan, const bool *skip, const Record *old, Learnt *lear
         if (!m->path)
             return CB_ERROR(ENOMEM);
         t->file_size = m->size;
-        t->total_samples = t->probe.total_samples = m->frames;
-        if (t->sample_rate > 0)
-            t->duration = t->probe.duration = (double)m->frames / t->sample_rate;
+        if (m->frames > 0) {
+            t->total_samples = t->probe.total_samples = m->frames;
+            if (t->sample_rate > 0)
+                t->duration = t->probe.duration = (double)m->frames / t->sample_rate;
+        }
     }
     return 0;
 }
@@ -1992,8 +2123,8 @@ static void learnt_free(Learnt *l, int nb)
     free(l);
 }
 
-/* "flac", "wav", "mp3". */
-static const char *const stick_formats[] = { "flac", "wav", "mp3" };
+/* "flac", "wav", "mp3", "aiff". */
+static const char *const stick_formats[] = { "flac", "wav", "mp3", "aiff" };
 
 const char *cb_stick_format_name(int format)
 {
@@ -2012,9 +2143,10 @@ int cb_stick_format_parse(const char *name)
 static int stick_kind(const CBExportOptions *opt)
 {
     switch (opt->format) {
-    case CB_STICK_WAV: return CB_TRANSCODE_STICK_WAV;
-    case CB_STICK_MP3: return CB_TRANSCODE_STICK_MP3;
-    default:           return CB_TRANSCODE_STICK_FLAC;
+    case CB_STICK_WAV:  return CB_TRANSCODE_STICK_WAV;
+    case CB_STICK_MP3:  return CB_TRANSCODE_STICK_MP3;
+    case CB_STICK_AIFF: return CB_TRANSCODE_STICK_AIFF;
+    default:            return CB_TRANSCODE_STICK_FLAC;
     }
 }
 
@@ -2054,6 +2186,22 @@ int cb_export(CBLibrary *lib, const char *dest, const CBExportOptions *opt_in, c
         goto out;
     }
     c.dev = st.st_dev;
+
+    /* The gain pass is the wildchild's: a build without it cannot run
+     * it, and a preset it does not know is the caller's error. */
+#ifdef CYANBOX_WILDCCHILD
+    if (opt->gain && (opt->gain_preset < 0 || opt->gain_preset > 2)) {
+        reportf(&c, "check", "the gain's preset is not a wildchild preset (0 balanced, 1 festival, 2 big boost)");
+        ret = CB_ERROR(EINVAL);
+        goto out;
+    }
+#else
+    if (opt->gain) {
+        reportf(&c, "check", "the gain pass needs a build with wildchild (libebur128)");
+        ret = CB_ERROR(ENOTSUP);
+        goto out;
+    }
+#endif
 
     /* Every playlist unless some were chosen. */
     const CBPlaylist *const *pls = opt->playlists;
@@ -2097,10 +2245,16 @@ int cb_export(CBLibrary *lib, const char *dest, const CBExportOptions *opt_in, c
         goto out;
     }
     for (int i = 0; i < plan.nb_tracks; i++)
-        skip[i] = on_stick(c.root, &old, &plan.tracks[i]);
+        skip[i] = on_stick(c.root, &old, &plan.tracks[i], opt);
 
     if ((ret = checks(&c, &plan, skip)) < 0 || c.cancelled)
         goto out;
+
+#ifdef CYANBOX_WILDCCHILD
+    if (opt->gain)
+        reportf(&c, "check", "gain: the %s pass runs at the export; the source files stay read-only",
+                cb_wildchild_preset_name(opt->gain_preset));
+#endif
 
     /* A dry run stopped by unsynced changes alone still lists what it
      * would copy, rewrite and prune, so one question can cover both; the
@@ -2124,6 +2278,13 @@ int cb_export(CBLibrary *lib, const char *dest, const CBExportOptions *opt_in, c
             bytes += CB_MAX(plan.tracks[i].file_size, 0);
     stats_start(&c, bytes);
     c.writing = true;
+#ifdef CYANBOX_WILDCCHILD
+    if (opt->gain && !(c.stage_dir = stage_dir_new())) {
+        reportf(&c, "check", "cannot make the gain's staging directory in the temporary area");
+        ret = CB_ERROR(ENOSPC);
+        goto out;
+    }
+#endif
     ret = write_audio(&c, &plan, skip, &old, learnt, &copied);
     if (ret >= 0 || ret == CB_ERROR(ECANCELED)) {
         int r = puts_wait(&c, "copy");
@@ -2136,7 +2297,8 @@ int cb_export(CBLibrary *lib, const char *dest, const CBExportOptions *opt_in, c
 
     /* What the files taught (their sizes and frames, encoded ones'
      * records), then the databases again with it. */
-    if ((ret = learn(&plan, skip, &old, learnt, &now)) < 0 || (ret = record_write(&c, &now)) < 0)
+    if ((ret = learn(&plan, skip, &old, learnt, &now, opt)) < 0 ||
+        (ret = record_write(&c, &now)) < 0)
         goto out;
     free(c.pdb);
     free(c.ext);
@@ -2161,6 +2323,10 @@ out:
     for (size_t i = 0; i < c.puts.nb; i++)
         put_free(*(PutJob **)cb_array_at(&c.puts, i));
     cb_array_free(&c.puts);
+#ifdef CYANBOX_WILDCCHILD
+    stage_dir_free(c.stage_dir);
+    c.stage_dir = NULL;
+#endif
     /* The one sync, whenever a real run wrote anything: what the file
      * system still holds back (the audio went through already), so "done"
      * means on the stick, and a cancelled or failed run does not leave the

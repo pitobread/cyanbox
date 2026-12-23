@@ -8,3 +8,7 @@ option('mecab', type: 'feature', value: 'auto',
        description: 'kanji read as romaji through MeCab, for players that show Latin-1 only')
 option('icu', type: 'feature', value: 'auto',
        description: 'other scripts as Latin through ICU, for players that show Latin-1 only')
+# Wildchild (src/wildchild/): the loudness normaliser, EBU R128 through
+# libebur128; auto builds it when found.
+option('wildchild', type: 'feature', value: 'auto',
+       description: 'Wildchild loudness normalisation (EBU R128 through libebur128)')

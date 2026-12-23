@@ -5,6 +5,9 @@
 # header's stand-ins do nothing.
 cb_app_sources = files('jobs.c', 'app.c', 'link.c')
 cb_app_deps = [ cb_export_dep, cb_link_dep, cb_player_dep, cb_ml_dep ]
+if ebur128_dep.found()
+    cb_app_deps += cb_wildchild_dep
+endif
 if sdbus_dep.found()
     cb_app_sources += files('mpris.c')
     cb_app_deps += sdbus_dep
@@ -63,11 +66,43 @@ if ffmpeg_prog.found()
     test('jobs_tag', test_jobs, args: [ '--tag', app_click_wav, app_long_wav ], suite: 'app',
          env: app_test_env, timeout: 600, is_parallel: false)
 
+    # The Wildchild import's fixtures (M4, the encoder's rates): the same
+    # click at 48 kHz in FLAC (a source's rate the encoder keeps) and at
+    # 32 kHz (a rate no format takes: the hook's ENOTSUP path).
+    app_flac48 = custom_target('app_flac48',
+        output: 'click128-48k.flac',
+        build_by_default: true,
+        command: [ ffmpeg_prog, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi',
+                   '-i', 'aevalsrc=exprs=\'0.8*sin(2*PI*55*mod(t,0.46875))*exp(-mod(t,0.46875)*25)\':s=48000:d=4',
+                   '-ac', '2', '-c:a', 'flac', '@OUTPUT@' ],
+    )
+    app_flac32 = custom_target('app_flac32',
+        output: 'click128-32k.flac',
+        build_by_default: true,
+        command: [ ffmpeg_prog, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi',
+                   '-i', 'aevalsrc=exprs=\'0.8*sin(2*PI*55*mod(t,0.46875))*exp(-mod(t,0.46875)*25)\':s=32000:d=4',
+                   '-ac', '2', '-c:a', 'flac', '@OUTPUT@' ],
+    )
+
     test_app = executable('test_app', files('../../tests/app/test_app.c', 'headless.c'),
         include_directories: cb_inc, dependencies: [ cb_app_dep ])
     test('app', test_app,
         args: [ app_click_wav, meson.current_build_dir() / 'test-app', app_long_wav ],
         suite: 'app', env: app_test_env, timeout: 300, is_parallel: false)
+
+    # Wildchild at the import (suite 'wildchild'): the read-only measure
+    # and its skip path over the application (no analysis runs: the
+    # hook's job is the loudness on the row, the file stays read-only),
+    # and the on-demand batch (M4) the Condition action runs.
+    if ebur128_dep.found()
+        test_wildchild_import = executable('test_wildchild_import',
+            files('../../tests/app/test_wildchild_import.c', 'headless.c'),
+            include_directories: cb_inc, dependencies: [ cb_app_dep ])
+        test('wildchild_import', test_wildchild_import,
+            args: [ app_click_wav, app_flac48, app_flac32,
+                    meson.current_build_dir() / 'test-wildchild-import' ],
+            suite: 'wildchild', env: app_test_env, timeout: 300, is_parallel: false)
+    endif
 
     # MPRIS against a private bus of the test's own (a dbus-daemon, else a
     # dbus-broker; skipped without either), never the session's; its client

@@ -162,6 +162,26 @@ int    cb_grid_merge_at(CBGrid *g, double t);
  * that beat's go, and its own starts on it with its number. No beat at or
  * after t moves or changes its number. */
 int    cb_grid_start_at(CBGrid *g, double t);
+/* The first section's line has its beat before the first at or after time
+ * 0, inside `slack` before it: the beat is in the first instants, so it
+ * is at 0.0, clamped into its own section at the line's tempo, a shade
+ * under a period long; the line itself is not moved, and every beat from
+ * the first on keeps its time and number. Nothing when the first section
+ * is a measured beat, or the line's beat before the first is at or after
+ * 0, or further back than the slack. 0, or -ENOMEM (g unchanged). */
+int    cb_grid_clamp_first_beat(CBGrid *g, double slack);
+/* Rebuilds the grid as one straight section at `bpm`: the same first
+ * beat, with the number it had (the phase from time 0 is kept), and one
+ * tempo and one interval from there to the end of the track. The sections
+ * after the first, with their measured beats and tempos, go.
+ * beats_per_bar and the bar 1 anchor are kept, and the anchor is put back
+ * on a downbeat when the new tempo has moved it off one (keep_anchor's
+ * rule). 0, or -EINVAL for an invalid grid or tempo, -ENOMEM (g
+ * unchanged). The constant-tempo lock of the analysis
+ * (CBAnalysisOptions.grid_lock) is built on it: a breakdown the analyser
+ * heard in half time must not reach the players or the stick's PQTZ as a
+ * half-tempo passage. */
+int    cb_grid_lock_bpm(CBGrid *g, double bpm);
 
 /* ------------------------------------------------------------------- cues */
 
@@ -294,6 +314,18 @@ typedef struct CBTrack {
     int64_t file_size;
     int64_t mtime;                  /* of the audio file when it was probed */
     bool    has_artwork;
+
+    /* Wildchild (cyanbox/wildchild.h): the preset that last processed this
+     * file in place ("balanced", "festival", "big-boost"), "" when the
+     * Condition action never ran on it (it sets it; the library refresh
+     * keeps it). */
+    char    wc_preset[16];
+    /* The measured loudness, read-only stats of the file as it was when
+     * imported (cb_app_wildchild_measure): the EBU R128 integrated (LUFS)
+     * and the 4x-oversampled true peak (dBTP), 0/0 when never measured.
+     * They go stale when the file changes (the refresh zeros them); the
+     * export's gain pass measures the source itself at the export. */
+    double  wc_lufs, wc_peak;
 
     /* Library bookkeeping */
     int64_t added;                  /* epoch seconds */

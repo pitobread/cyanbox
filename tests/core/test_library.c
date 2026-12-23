@@ -179,10 +179,11 @@ static void test_create_and_add(void)
     CHECK(!strcmp(lib.cfg.traffic_light, "related3"));
     CHECK(!lib.cfg.nb_player && !lib.cfg.nb_mixer && !lib.cfg.nb_device);
     CHECK(!lib.cfg.import_comment);
+    CHECK(!lib.cfg.wildchild_enabled && lib.cfg.wildchild_preset == 0);
 
     sqlite3_stmt *st;
     sqlite3_prepare_v2(lib.db->db, "PRAGMA user_version", -1, &st, NULL);
-    CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 2);
+    CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 5);
     sqlite3_finalize(st);
     /* Made with incremental auto_vacuum, which only takes before WAL. */
     sqlite3_prepare_v2(lib.db->db, "PRAGMA auto_vacuum", -1, &st, NULL);
@@ -302,6 +303,9 @@ static void test_edit_and_reopen(void)
     lib.cfg.audio_sink = cb_strdup("cyanbox-null");
     lib.cfg.detail_bars = 16;
     lib.cfg.phrase_bars = 8;
+    lib.cfg.grid_lock = 2;
+    lib.cfg.grid_lock_min = 160;
+    lib.cfg.grid_lock_max = 180;
     lib.cfg.split_tree = 0.25f;
     snprintf(lib.cfg.traffic_light, sizeof(lib.cfg.traffic_light), "related1");
     lib.cfg.player = calloc(2, sizeof(CBKv));
@@ -402,6 +406,7 @@ static void test_edit_and_reopen(void)
     CHECK_STR(cfg->key_notation, "camelot");
     CHECK(cfg->background_color == 8);
     CHECK(cfg->bpm_min == 70 && cfg->bpm_max == 180.5 && !cfg->snap_bpm && cfg->auto_cues);
+    CHECK(cfg->grid_lock == 2 && cfg->grid_lock_min == 160 && cfg->grid_lock_max == 180);
     CHECK(cfg->export_format == CB_STICK_MP3 && cfg->export_pdb && cfg->detail_bars == 16 &&
           cfg->phrase_bars == 8 && cfg->split_tree == 0.25f);
     CHECK_STR(cfg->device_name, "MY STICK");
@@ -557,34 +562,153 @@ static void test_history(void)
     if (a && b) {
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 0);
         free(h);
-        CHECK(cb_library_history_add(&lib, a, 2000, 1) == 0);
-        CHECK(cb_library_history_add(&lib, b, 1000, 2) == 0);
-        CHECK(cb_library_history_add(&lib, a, 3000, 0) == 0);
+        CHECK(cb_library_history_add(&lib, a, 2000, 1, NULL) == 0);
+        CHECK(cb_library_history_add(&lib, b, 1000, 2, "Sat 28 Dec 22:41") == 0);
+        CHECK(cb_library_history_add(&lib, a, 3000, 0, "Sat 28 Dec 22:41") == 0);
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 3);
         CHECK(nb == 3 && h[0].track_id == b->id && h[0].played_at == 1000 && h[0].player == 2 &&
               h[1].track_id == a->id && h[1].player == 1 && h[2].track_id == a->id &&
               h[2].played_at == 3000 && h[2].player == 0);
+        CHECK(!strcmp(h[0].session, "Sat 28 Dec 22:41") && h[1].session[0] == 0 &&
+              !strcmp(h[2].session, "Sat 28 Dec 22:41"));
+        for (int i = 0; i < nb; i++)
+            free(h[i].session);
         free(h);
         uint64_t aid = a->id, bid = b->id;
         cb_library_close(&lib);
         CHECK(cb_library_open(&lib, dir) == 0);
+        /* The session comes back with the row. */
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 3);
+        CHECK(nb == 3 && h[0].session && !strcmp(h[0].session, "Sat 28 Dec 22:41") &&
+              h[1].session[0] == 0 && h[2].session &&
+              !strcmp(h[2].session, "Sat 28 Dec 22:41"));
+        /* A row's session, named only while unnamed: the row a pull by a
+         * build before the sessions left, renamed in place for the
+         * backfill (its time kept), a row already named or none untouched. */
+        int64_t anon_a = h[1].id, named_b = h[0].id;
+        for (int i = 0; i < nb; i++)
+            free(h[i].session);
+        free(h);
+        CHECK(cb_library_history_set_session(&lib, anon_a, "history004") == 1);
+        CHECK(cb_library_history_set_session(&lib, anon_a, "other") == 0);
+        CHECK(cb_library_history_set_session(&lib, named_b, "other") == 0);
+        CHECK(cb_library_history_set_session(&lib, 999999, "other") == 0);
+        CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 3);
+        CHECK(nb == 3 && h[1].id == anon_a && h[1].played_at == 2000 &&
+              h[1].session && !strcmp(h[1].session, "history004") &&
+              h[0].session && !strcmp(h[0].session, "Sat 28 Dec 22:41"));
         /* One play of a by its row, then the rest of a's. */
         int64_t first_a = nb == 3 ? h[1].id : 0;
+        for (int i = 0; i < nb; i++)
+            free(h[i].session);
         free(h);
         CHECK(cb_library_history_remove_entry(&lib, first_a) == 1);
         CHECK(cb_library_history_remove_entry(&lib, first_a) == 0);
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 2 && h[1].track_id == aid &&
               h[1].played_at == 3000);
+        for (int i = 0; i < nb; i++)
+            free(h[i].session);
         free(h);
-        CHECK(cb_library_history_add(&lib, cb_library_find_id(&lib, aid), 2000, 1) == 0);
+        CHECK(cb_library_history_add(&lib, cb_library_find_id(&lib, aid), 2000, 1, NULL) == 0);
         CHECK(cb_library_history_remove(&lib, aid) == 2);
         CHECK(cb_library_history_remove(&lib, aid) == 0);
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 1 && h[0].track_id == bid);
+        for (int i = 0; i < nb; i++)
+            free(h[i].session);
         free(h);
         CHECK(cb_library_remove(&lib, cb_library_find_id(&lib, bid)) == 0);
         CHECK(cb_library_history(&lib, &h, &nb) == 0 && nb == 0);
         free(h);
+    }
+    cb_library_close(&lib);
+    free(pa);
+    free(pb);
+    free(m);
+    free(dir);
+}
+
+/* A file's contents, NUL-terminated (malloc'd); NULL when it cannot be read. */
+static char *read_file_to_str(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = n >= 0 ? malloc((size_t)n + 1) : NULL;
+    if (buf) {
+        size_t rd = fread(buf, 1, (size_t)(n >= 0 ? n : 0), f);
+        buf[rd] = '\0';
+    }
+    fclose(f);
+    return buf;
+}
+
+/* The history's text export: the plays in the order played (a session's
+ * export only that session's), a header per session, each play's title and
+ * path; nothing to save, or a session that is no one, is a failure. */
+static void test_history_export(void)
+{
+    char *dir = test_dir("library-history-export");
+    char *m = path_in(dir, "music");
+    CHECK(cb_mkdir_p(m) == 0);
+    char *pa = path_in(m, "a.wav"), *pb = path_in(m, "b.wav");
+    test_write_wav(pa, 1.0, 44100, 2, "Alpha", "Artist A", "2024");
+    test_write_wav(pb, 1.0, 44100, 2, "Beta", "Artist B", "2024");
+    CBLibrary lib;
+    CHECK(cb_library_open(&lib, dir) == 0);
+    int err = 0;
+    CBTrack *a = cb_library_add_file(&lib, pa, &err), *b = cb_library_add_file(&lib, pb, &err);
+    CHECK(a && b);
+    if (a && b) {
+        // Empty history: a failure, and no file left behind.
+        char *out0 = path_in(dir, "empty.txt");
+        CHECK(cb_library_history_export_text(&lib, out0, NULL) < 0);
+        CHECK(read_file_to_str(out0) == NULL);
+        free(out0);
+
+        // b in "Mix A", a unnamed, a in "Mix A": the plays in the order played
+        // are b, a, a.
+        CHECK(cb_library_history_add(&lib, b, 1000, 2, "Mix A") == 0);
+        CHECK(cb_library_history_add(&lib, a, 2000, 1, NULL) == 0);
+        CHECK(cb_library_history_add(&lib, a, 3000, 1, "Mix A") == 0);
+
+        char *out = path_in(dir, "all.txt");
+        CHECK(cb_library_history_export_text(&lib, out, NULL) == 0);
+        char *txt = read_file_to_str(out);
+        CHECK(txt != NULL);
+        if (txt) {
+            // Both titles, the session's header, and each play's file path.
+            CHECK(strstr(txt, "Alpha") != NULL);
+            CHECK(strstr(txt, "Beta") != NULL);
+            CHECK(strstr(txt, "Mix A") != NULL);
+            CHECK(strstr(txt, "a.wav") != NULL);
+            CHECK(strstr(txt, "b.wav") != NULL);
+            // The whole history keeps the unnamed play (session "-").
+            CHECK(strstr(txt, "[-]") != NULL);
+            free(txt);
+        }
+        free(out);
+
+        // "Mix A" alone: its two plays, the unnamed one left out.
+        char *out2 = path_in(dir, "mixa.txt");
+        CHECK(cb_library_history_export_text(&lib, out2, "Mix A") == 0);
+        char *txt2 = read_file_to_str(out2);
+        CHECK(txt2 != NULL);
+        if (txt2) {
+            CHECK(strstr(txt2, "Alpha") != NULL);
+            CHECK(strstr(txt2, "Beta") != NULL);
+            // The unnamed play (session "-") is left out of "Mix A".
+            CHECK(strstr(txt2, "[-]") == NULL);
+            free(txt2);
+        }
+        free(out2);
+
+        // A session no one played: a failure.
+        char *out3 = path_in(dir, "nosuch.txt");
+        CHECK(cb_library_history_export_text(&lib, out3, "No Such Session") < 0);
+        free(out3);
     }
     cb_library_close(&lib);
     free(pa);
@@ -1422,6 +1546,13 @@ static void test_config_set(void)
     CHECK(cb_config_set(&c, "analysis.bpm_min", "-1") == CB_ERROR(EINVAL));
     CHECK(cb_config_set(&c, "analysis.bpm_min", "85.5") == 0 && c.bpm_min == 85.5);
     CHECK(cb_config_set(&c, "analysis.bpm_min", "") == 0 && c.bpm_min == 0.0);
+    CHECK(cb_config_set(&c, "analysis.grid_lock", "half") == CB_ERROR(EINVAL) && !c.grid_lock);
+    CHECK(cb_config_set(&c, "analysis.grid_lock", "always") == 0 && c.grid_lock == 1);
+    CHECK(cb_config_set(&c, "analysis.grid_lock", "auto") == 0 && c.grid_lock == 2);
+    CHECK(cb_config_set(&c, "analysis.grid_lock", "") == 0 && !c.grid_lock);
+    CHECK(cb_config_set(&c, "analysis.grid_lock_min", "160") == 0 && c.grid_lock_min == 160);
+    CHECK(cb_config_set(&c, "analysis.grid_lock_max", "2200") == CB_ERROR(EINVAL));
+    CHECK(cb_config_set(&c, "analysis.grid_lock_max", "") == 0 && c.grid_lock_max == 0.0);
     CHECK(cb_config_set(&c, "analysis.what", "beats,tempo") == CB_ERROR(EINVAL));
     CHECK(cb_config_set(&c, "analysis.what", "key") == 0 && c.analyse_what == CB_ANALYSE_KEY);
     CHECK(cb_config_set(&c, "analysis.what", "") == 0 && c.analyse_what == CB_ANALYSE_ALL);
@@ -1617,7 +1748,7 @@ static int pragma(const CBLibrary *lib, const char *sql)
     return v;
 }
 
-/* A new library is schema 1 with cyanbox's application id, 'CBOX'.
+/* A new library is schema 5 with cyanbox's application id, 'CBOX'.
  * Nothing older is converted: rxbox's library (application id 'RXBX',
  * schema 10) is no cyanbox library, and is refused untouched. */
 static void test_identity(void)
@@ -1626,7 +1757,7 @@ static void test_identity(void)
     char *db = path_in(dir, "library.db");
     CBLibrary lib;
     CHECK(cb_library_open(&lib, dir) == 0);
-    CHECK(pragma(&lib, "PRAGMA user_version") == 2);
+    CHECK(pragma(&lib, "PRAGMA user_version") == 5);
     CHECK(pragma(&lib, "PRAGMA application_id") == 0x43424F58);
     CHECK(pragma(&lib, "PRAGMA auto_vacuum") == 2);
     cb_library_close(&lib);
@@ -1653,28 +1784,33 @@ static void test_identity(void)
 }
 
 /* A library of the first release (schema v1, no track.bar_one) migrates
- * at open: the column appears with its default, the version is bumped,
+ * at open: the columns appear with their defaults, the version is bumped,
  * and a grid edited after the migration stays. */
 static void test_v1_migration(void)
 {
     char *dir = test_dir("library-v1");
     char *db = path_in(dir, "library.db");
     CBLibrary lib;
-    CHECK(cb_library_open(&lib, dir) == 0);   /* a v2 library to degrade */
+    CHECK(cb_library_open(&lib, dir) == 0);   /* a v5 library to degrade */
     cb_library_close(&lib);
     sqlite3 *s;
     CHECK(sqlite3_open(db, &s) == SQLITE_OK);
-    CHECK(sqlite3_exec(s, "ALTER TABLE track DROP COLUMN bar_one; "
+    CHECK(sqlite3_exec(s, "ALTER TABLE deck_history DROP COLUMN session; "
+                          "ALTER TABLE track DROP COLUMN wc_lufs; "
+                          "ALTER TABLE track DROP COLUMN wc_peak; "
+                          "ALTER TABLE track DROP COLUMN wc_preset; "
+                          "ALTER TABLE track DROP COLUMN bar_one; "
                           "PRAGMA user_version = 1; "
                           "INSERT INTO track (path) VALUES ('/v1/old.wav')",
                        NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(s);
 
-    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v1 to v2 */
-    CHECK(pragma(&lib, "PRAGMA user_version") == 2);
+    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v1 to v5 */
+    CHECK(pragma(&lib, "PRAGMA user_version") == 5);
     CHECK(lib.nb_tracks == 1);
     CBTrack *t = cb_library_find_path(&lib, "/v1/old.wav");
     CHECK(t && t->grid.bar_one == 0.0);
+    CHECK(t && t->wc_lufs == 0.0 && t->wc_peak == 0.0);
     if (!t)
         return;
     cb_grid_add_section(&t->grid, 0.5, 120.0, 1);
@@ -1684,6 +1820,76 @@ static void test_v1_migration(void)
     CHECK(cb_library_open(&lib, dir) == 0);
     t = cb_library_find_path(&lib, "/v1/old.wav");
     CHECK(t && t->grid.bar_one == 5.5 && t->grid.nb_sections == 1);
+    cb_library_close(&lib);
+
+    free(db);
+    test_rm_rf(dir);
+    free(dir);
+}
+
+/* A pre-wildchild library (schema v2, no track.wc_preset) migrates at
+ * open: the marker appears NULL and reads back "". */
+static void test_v2_migration(void)
+{
+    char *dir = test_dir("library-v2");
+    char *db = path_in(dir, "library.db");
+    CBLibrary lib;
+    CHECK(cb_library_open(&lib, dir) == 0);   /* a v5 library to degrade */
+    cb_library_close(&lib);
+    sqlite3 *s;
+    CHECK(sqlite3_open(db, &s) == SQLITE_OK);
+    CHECK(sqlite3_exec(s, "ALTER TABLE deck_history DROP COLUMN session; "
+                          "ALTER TABLE track DROP COLUMN wc_lufs; "
+                          "ALTER TABLE track DROP COLUMN wc_peak; "
+                          "ALTER TABLE track DROP COLUMN wc_preset; "
+                          "PRAGMA user_version = 2; "
+                          "INSERT INTO track (path) VALUES ('/v2/old.wav')",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(s);
+
+    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v2 to v5 */
+    CHECK(pragma(&lib, "PRAGMA user_version") == 5);
+    CHECK(lib.nb_tracks == 1);
+    CBTrack *t = cb_library_find_path(&lib, "/v2/old.wav");
+    CHECK(t && !t->wc_preset[0]);
+    cb_library_close(&lib);
+
+    free(db);
+    test_rm_rf(dir);
+    free(dir);
+}
+
+/* A pre-session library (schema v3, no deck_history.session) migrates at
+ * open: the column appears with its default, on the row it had, and the
+ * version is bumped. */
+static void test_v3_migration(void)
+{
+    char *dir = test_dir("library-v3");
+    char *db = path_in(dir, "library.db");
+    CBLibrary lib;
+    CHECK(cb_library_open(&lib, dir) == 0);   /* a v5 library to degrade */
+    cb_library_close(&lib);
+    sqlite3 *s;
+    CHECK(sqlite3_open(db, &s) == SQLITE_OK);
+    CHECK(sqlite3_exec(s, "INSERT INTO track (path) VALUES ('/v3/old.wav'); "
+                          "INSERT INTO deck_history (track_id, played_at, player) "
+                          "SELECT id, 1000, 1 FROM track WHERE path = '/v3/old.wav'; "
+                          "ALTER TABLE deck_history DROP COLUMN session; "
+                          "ALTER TABLE track DROP COLUMN wc_lufs; "
+                          "ALTER TABLE track DROP COLUMN wc_peak; "
+                          "PRAGMA user_version = 3;",
+                       NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(s);
+
+    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v3 to v5 */
+    CHECK(pragma(&lib, "PRAGMA user_version") == 5);
+    CBHistoryEntry *h;
+    int nh;
+    CHECK(cb_library_history(&lib, &h, &nh) == 0 && nh == 1);
+    CHECK(nh == 1 && h[0].player == 1 && h[0].session[0] == 0);
+    for (int i = 0; i < nh; i++)
+        free(h[i].session);
+    free(h);
     cb_library_close(&lib);
 
     free(db);
@@ -1802,6 +2008,7 @@ int main(void)
     test_refresh();
     test_changes();
     test_history();
+    test_history_export();
     test_link_tag();
     test_link_wavs_go();
     test_dynamic_grid();
@@ -1817,6 +2024,8 @@ int main(void)
     test_artwork_shared();
     test_identity();
     test_v1_migration();
+    test_v2_migration();
+    test_v3_migration();
     test_trim();
     test_newer_meanwhile();
     test_busy_add();

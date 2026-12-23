@@ -315,6 +315,27 @@ void cb_window_request_close(CBWindow *w)
     w->should_close = true;
 }
 
+void cb_window_minimize(CBWindow *w)
+{
+    if (w && w->win)
+        SDL_MinimizeWindow(w->win);
+}
+
+void cb_window_toggle_maximize(CBWindow *w)
+{
+    if (!w || !w->win)
+        return;
+    if (SDL_GetWindowFlags(w->win) & SDL_WINDOW_MAXIMIZED)
+        SDL_RestoreWindow(w->win);
+    else
+        SDL_MaximizeWindow(w->win);
+}
+
+bool cb_window_maximized(const CBWindow *w)
+{
+    return w && w->win && (SDL_GetWindowFlags(w->win) & SDL_WINDOW_MAXIMIZED);
+}
+
 /* ------------------------------------------------------------------ frames */
 
 void cb_window_begin_frame(CBWindow *w)

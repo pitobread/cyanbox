@@ -30,6 +30,7 @@
 #include "cyanbox/audio.h"
 #include "cyanbox/export.h"
 #include "cyanbox/colors.h"
+#include "cyanbox/wildchild.h"
 
 #include "src/export/export_priv.h"
 #include "src/formats/buf.h"
@@ -42,6 +43,7 @@ typedef struct Stages {
     int copy, skip, prune, check, rewrite, transcode;
     int anlz, art;              /* tracks and artworks with a file written (an item) */
     int anlz_steps;             /* tracks looked at */
+    int gain;                   /* the gain pass's report lines (one per track) */
     bool quiet;
 } Stages;
 
@@ -59,6 +61,8 @@ static bool on_progress(void *opaque, const char *stage, int done, int total, co
         s->rewrite++;
     else if (!strcmp(stage, "check"))
         s->check++;
+    else if (!strcmp(stage, "gain"))
+        s->gain++;
     else if (!strcmp(stage, "transcode") && item && total > 0)
         s->transcode++;
     else if (!strcmp(stage, "analysis files") && total > 0)
@@ -124,6 +128,37 @@ static int read_stick(const char *path, uint8_t **b, size_t *n)
     int ret = p ? cb_file_read(p, b, n) : CB_ERROR(ENOMEM);
     free(p);
     return ret;
+}
+
+/* The library's id, as the CRC-32 of the little-endian bytes the marker's
+ * prefix is taken over (the diff's own). */
+/* A session name wider than the sync item carries (64): the backfill's
+ * rows take the apply's truncation of it, the session one. */
+static const char long_session_name[] =
+    "HISTORY 006 0123456789 0123456789 0123456789 0123456789 0123456789";
+
+static uint32_t test_crc32(uint32_t crc, const void *data, size_t size)
+{
+    const uint8_t *p = data;
+    crc = ~crc;
+    for (size_t i = 0; i < size; i++) {
+        crc ^= p[i];
+        for (int k = 0; k < 8; k++)
+            crc = crc & 1 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+    }
+    return ~crc;
+}
+
+/* The export's sync record, the stick's key in the library's settings. */
+static int stick_uuid(char uuid[17])
+{
+    uint8_t *b;
+    size_t n;
+    if (read_stick("/PIONEER/cyanbox/sync.txt", &b, &n) < 0)
+        return -1;
+    int r = sscanf((char *)b, "cyanbox-sync 1\nuuid %16s", uuid) == 1 ? 0 : -1;
+    free(b);
+    return r;
 }
 
 static int count_items(CBLibrary *lib, enum CBSyncKind kind, CBSyncItem **out, int *nb_out)
@@ -340,6 +375,71 @@ static void same_audio(const char *src, const char *made, double steps)
     cb_audio_free(&b);
 }
 
+/* The stick's file against the source's audio through the chain's own
+ * curve: the unity-compensated tanh (the hardcoded drive 0.1) times one
+ * constant gain (the fit's g). The chain's output is that constant over
+ * the whole buffer, reduced by the limiter only where a block's 4x peak
+ * let the ceiling past (a per-block gain at or under unity: the head-
+ * room's cap keeps the crossings a thin layer, a few percent at worst,
+ * never a duck), and 16-bit quantized. The fit's g is under the true
+ * constant by the reduction's mean, so a sample may sit a little above
+ * g's curve - the fit's own bias - and at most the limiter's layer
+ * under it. The ratio's spread over the buffer is the limiter's (a few
+ * percent): a per-section gain, the pumping the pass replaced, would
+ * spread it by the sections' difference. The ceiling's kept. */
+static void gain_fit(const char *src, const char *made)
+{
+    CBAudio a, b;
+    CHECK_EQ(cb_decode(made, 0, 0, &b), 0);
+    CHECK_EQ(cb_decode(src, 0, b.rate, &a), 0);
+    CHECK(a.channels == b.channels && a.rate == b.rate && llabs(a.nb_frames - b.nb_frames) <= 1);
+    /* The head and tail trimmed: the fit's window, the limiter's
+     * lookahead delay aside (the first frames' without their full block). */
+    const int64_t lo = 1024, n = (CB_MIN(a.nb_frames, b.nb_frames) - 2048) * a.channels;
+    const double comp = 1.0 / tanh(0.1);
+    double sxy = 0, sxx = 0, peak = 0;
+    for (int64_t i = lo; i < lo + n; i++) {
+        const double m = tanh(0.1 * (double)a.samples[i]) * comp;
+        sxy += m * (double)b.samples[i];
+        sxx += m * m;
+        peak = fmax(peak, fabs((double)b.samples[i]));
+    }
+    /* One constant over the whole buffer: above the identity (a pass-off
+     * export's fit lands under 1) and under the boost's cap (12 dB = 4.0,
+     * 16 the sanity's margin). */
+    const double g = sxy / sxx;
+    CHECK(g > 1.005 && g < 16.0);
+    int over = 0;
+    double worst = 0, rmin = 1e9, rmax = -1e9;
+    for (int64_t i = lo; i < lo + n; i++) {
+        const double m = tanh(0.1 * (double)a.samples[i]) * comp;
+        const double d = fabs((double)b.samples[i] - g * m) * 32768.0;
+        /* Two steps (the 16-bit dither) or the limiter's layer (a few
+         * percent, the headroom's cap's): the pass's own, nothing else.
+         * The fit's bias (the reduction's mean, under g) lifts the un-
+         * reduced samples a little above g's curve; the same percent
+         * covers it. */
+        const double tol = fmax(2.0, 0.15 * fabs(g * m) * 32768.0);
+        over += d > tol;
+        worst = fmax(worst, d);
+        const double bv = (double)b.samples[i];
+        if (fabs(bv) > 0.02 && fabs(g * m) > 0.02) {
+            const double r = bv / (g * m);
+            rmin = fmin(rmin, r);
+            rmax = fmax(rmax, r);
+        }
+    }
+    if (over || rmax / rmin > 1.1)
+        fprintf(stderr, "export: %s is off the chain's curve (g %+.2f dB, worst %.1f steps, %d over, spread %.4f)\n",
+                made, 20.0 * log10(g), worst, over, rmax / rmin);
+    CHECK(over == 0 && rmax / rmin <= 1.1);
+    /* The ceiling's kept (-1 dBTP = 0.891 for this test's presets; the
+     * sample peak is under the 4x true peak the ceiling bounds). */
+    CHECK(peak <= 0.90);
+    cb_audio_free(&a);
+    cb_audio_free(&b);
+}
+
 /* An MP3 on the stick against its source decoded at 44.1 kHz: lined up
  * (the difference is least at lag 0: LAME's delay was taken off what it
  * was fed), as close as 320 kbit/s gets, and of the frames its PVBR tag
@@ -449,6 +549,8 @@ static void test_formats(CBLibrary *lib)
           { 1.5, 1.5, 0, 1.5, 1.5 } },
         { CB_STICK_MP3, "mp3", { ".mp3", ".mp3", ".mp3", ".mp3", ".mp3" }, { 1, 1, 1, 1, 1 },
           { -1, -1, -1, -1, -1 } },
+        { CB_STICK_AIFF, "aiff", { ".aiff", ".aiff", ".aiff", ".aiff", ".aiff" },
+          { 12, 12, 12, 12, 12 }, { 1.5, 1.5, 0, 1.5, 1.5 } },
     };
     for (size_t w = 0; w < CB_ARRAY_ELEMS(want); w++) {
         char *dir = cb_asprintf("%s/stick-%s", root, want[w].name);
@@ -516,6 +618,147 @@ static void test_formats(CBLibrary *lib)
     }
 }
 
+/* The wildchild's gain pass, strictly inside the export (the ask that
+ * moved the DSP out of the import): the source decoded read-only, the
+ * chain in memory, the render staged whole in the temporary area before
+ * the stick's file is opened, and the encoder fed the render (the tags
+ * and cover still from the source). The source files stay byte for
+ * byte; every stick file is the source's audio through one constant gain
+ * (the loudness ask, capped by the headroom and the max boost), its peak
+ * under the preset's ceiling; and the pass is part of the file's identity:
+ * the same options copy nothing again, another preset or the pass off
+ * rebuilds the files (with the pass off, the audio back to the source's
+ * straight). A build without wildchild (no libebur128) refuses the option
+ * at the check (ENOTSUP) and the section skips. */
+static void test_gain(CBLibrary *lib)
+{
+    char *dir = cb_asprintf("%s/stick-gain", root);
+    sh("rm -rf '%s'", dir);
+    cb_mkdir_p(dir);
+
+    static const char *const files[5] = { "one.flac", "two.mp3", "three.wav", "four.m4a", "five.opus" };
+    static const double steps[5] = { 1.5, 1.5, 0, 1.5, 1.5 };   /* as test_formats */
+    CBTrack *tr[5];
+    uint8_t *snap[5] = { 0 };
+    size_t sn[5] = { 0 };
+    for (int i = 0; i < 5; i++) {
+        tr[i] = track_named(lib, files[i]);
+        CHECK(tr[i] && cb_file_read(tr[i]->path, &snap[i], &sn[i]) >= 0);
+    }
+
+    CBExportOptions opt;
+    cb_export_options_default(&opt);
+    opt.whole_library = true;
+    opt.format = CB_STICK_FLAC;
+    opt.gain = true;
+    opt.gain_preset = CB_WILD_PRESET_FESTIVAL;
+
+    Stages st = { .quiet = true };
+    const int r0 = cb_export(lib, dir, &opt, on_progress, &st);
+    if (r0 == CB_ERROR(ENOTSUP)) {
+        fprintf(stderr, "export: no wildchild in this build, skipping the gain's test\n");
+        for (int i = 0; i < 5; i++)
+            free(snap[i]);
+        free(dir);
+        return;
+    }
+    CHECK_EQ(r0, 0);
+    CHECK_EQ(st.copy, 5);
+    CHECK_EQ(st.gain, 5);                     /* every track's pass, on the build log */
+    CHECK_EQ(cb_inspect(dir, on_line, NULL), 0);
+
+    /* The source files, byte for byte what they were. */
+    for (int i = 0; i < 5; i++) {
+        uint8_t *after = NULL;
+        size_t an = 0;
+        CHECK_EQ(cb_file_read(tr[i]->path, &after, &an), 0);
+        CHECK(an == sn[i] && !memcmp(after, snap[i], an));
+        free(after);
+    }
+
+    /* The stick's files: the source's audio through one constant gain
+     * (the pdb's row names each file, as test_formats reads it). */
+    {
+        char *pdbp = cb_stick_file(dir, "/PIONEER/rekordbox/export.pdb");
+        uint8_t *b = NULL;
+        size_t n = 0;
+        CHECK(pdbp && cb_file_read(pdbp, &b, &n) >= 0);
+        CBPdbRawTrack *raw = NULL;
+        int nr = 0;
+        CHECK(b && cb_pdb_raw_tracks(b, n, &raw, &nr) >= 0);
+        CHECK_EQ(nr, 5);
+        for (int i = 0; i < 5; i++) {
+            for (int k = 0; k < nr; k++) {
+                if (raw[k].id != tr[i]->id)
+                    continue;
+                char *made = cb_stick_file(dir, raw[k].strings[CB_PDB_STR_FILE_PATH]);
+                CHECK(made && cb_str_ends(raw[k].strings[CB_PDB_STR_FILE_PATH], ".flac"));
+                gain_fit(tr[i]->path, made);
+                free(made);
+            }
+        }
+        cb_pdb_raw_tracks_free(raw, nr);
+        free(b);
+        free(pdbp);
+    }
+
+    /* Again with the same options: nothing copied, nothing re-run. */
+    st = (Stages) { .quiet = true };
+    CHECK_EQ(cb_export(lib, dir, &opt, on_progress, &st), 0);
+    CHECK_EQ(st.copy, 0);
+    CHECK_EQ(st.skip, 5);
+    CHECK_EQ(st.gain, 0);
+    CHECK_EQ(cb_inspect(dir, on_line, NULL), 0);
+
+    /* Another preset: the identity's, the files rebuilt. */
+    opt.gain_preset = CB_WILD_PRESET_BALANCED;
+    st = (Stages) { .quiet = true };
+    CHECK_EQ(cb_export(lib, dir, &opt, on_progress, &st), 0);
+    CHECK_EQ(st.copy, 5);
+    CHECK_EQ(st.gain, 5);
+    CHECK_EQ(cb_inspect(dir, on_line, NULL), 0);
+
+    /* The pass off: the source's audio straight, and the stick's files
+     * the source's as the plain export writes them (dither aside). */
+    opt.gain = false;
+    st = (Stages) { .quiet = true };
+    CHECK_EQ(cb_export(lib, dir, &opt, on_progress, &st), 0);
+    CHECK_EQ(st.copy, 5);
+    CHECK_EQ(st.gain, 0);
+    CHECK_EQ(cb_inspect(dir, on_line, NULL), 0);
+    {
+        char *pdbp = cb_stick_file(dir, "/PIONEER/rekordbox/export.pdb");
+        uint8_t *b = NULL;
+        size_t n = 0;
+        CHECK(pdbp && cb_file_read(pdbp, &b, &n) >= 0);
+        CBPdbRawTrack *raw = NULL;
+        int nr = 0;
+        CHECK(b && cb_pdb_raw_tracks(b, n, &raw, &nr) >= 0);
+        for (int i = 0; i < 5; i++)
+            for (int k = 0; k < nr; k++) {
+                if (raw[k].id != tr[i]->id)
+                    continue;
+                char *made = cb_stick_file(dir, raw[k].strings[CB_PDB_STR_FILE_PATH]);
+                CHECK(made);
+                same_audio(tr[i]->path, made, steps[i]);
+                free(made);
+            }
+        cb_pdb_raw_tracks_free(raw, nr);
+        free(b);
+        free(pdbp);
+    }
+    /* The sources, still whole. */
+    for (int i = 0; i < 5; i++) {
+        uint8_t *after = NULL;
+        size_t an = 0;
+        CHECK_EQ(cb_file_read(tr[i]->path, &after, &an), 0);
+        CHECK(an == sn[i] && !memcmp(after, snap[i], an));
+        free(after);
+        free(snap[i]);
+    }
+    free(dir);
+}
+
 /* What a player does at a gig: moves hot cue A by a second and makes it
  * blue, adds a memory cue at 10 s (written to the ANLZ files as rekordbox
  * would); appends a history list to exportLibrary.db; saves a preset. */
@@ -577,10 +820,19 @@ static void play_a_gig(CBLibrary *lib)
     sqlite3 *db;
     CHECK_EQ(cb_onelibrary_open_plain(plain, pn, &db), 0);
     free(plain);
+    /* Two sessions as the CDJ keeps them, each a list of its own, and a
+     * third the backfill's (its marker an old build leaves behind). */
     char *sql = cb_asprintf("INSERT INTO history VALUES (1, 0, 'HISTORY 001', 0, 0);"
-                            "INSERT INTO history_content VALUES (1, %llu, 1), (1, %llu, 2);",
+                            "INSERT INTO history_content VALUES (1, %llu, 1), (1, %llu, 2);"
+                            "INSERT INTO history VALUES (2, 0, 'HISTORY 002', 0, 0);"
+                            "INSERT INTO history_content VALUES (2, %llu, 1), (2, %llu, 2);"
+                            "INSERT INTO history VALUES (3, 0, 'HISTORY 003', 0, 0);"
+                            "INSERT INTO history_content VALUES (3, %llu, 1);",
                             (unsigned long long)track_named(lib, "two.mp3")->id,
-                            (unsigned long long)one->id);
+                            (unsigned long long)one->id,
+                            (unsigned long long)one->id,
+                            (unsigned long long)track_named(lib, "two.mp3")->id,
+                            (unsigned long long)track_named(lib, "three.wav")->id);
     CHECK_EQ(sqlite3_exec(db, sql, NULL, NULL, NULL), SQLITE_OK);
     free(sql);
     sqlite3_int64 sz;
@@ -673,10 +925,36 @@ int main(void)
     free(items);
 
     play_a_gig(&lib);
+    /* HISTORY 003's marker as a build before the CDJ's sessions wrote it
+     * (no history mark): the first diff must backfill its plays' session
+     * from the marker and not propose them. */
+    {
+        char uuid[17];
+        uint32_t le = track_named(&lib, "three.wav")->id;
+        uint32_t crc = test_crc32(0, &le, 4);
+        CHECK_EQ(stick_uuid(uuid), 0);
+        char key[64], val[64];
+        snprintf(key, sizeof(key), "sync.history.%s.o3", uuid);
+        snprintf(val, sizeof(val), "1:%08x", crc);
+        CHECK_EQ(cb_library_setting_set(&lib, key, val), 0);
+    }
+    /* The old build's apply wrote its row for HISTORY 003's play unnamed
+     * (a build before the sessions): the backfill renames it, and adds
+     * nothing beside it. */
+    CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "three.wav"), 1000, 0, NULL), 0);
     CHECK_EQ(count_items(&lib, CB_SYNC_HOT_CUE_SET, &items, &nb), 1);
     int plays = 0, added = 0, settings = 0;
+    int n001 = 0, n002 = 0;
     for (int i = 0; i < nb; i++) {
-        plays += items[i].kind == CB_SYNC_PLAY;
+        if (items[i].kind == CB_SYNC_PLAY) {
+            plays++;
+            /* The proposed plays carry the list's name, the session the
+             * apply will write the rows under. */
+            if (!strcmp(items[i].session, "HISTORY 001"))
+                n001++;
+            else if (!strcmp(items[i].session, "HISTORY 002"))
+                n002++;
+        }
         added += items[i].kind == CB_SYNC_MEMORY_ADDED;
         if (items[i].kind == CB_SYNC_SETTING) {
             settings++;
@@ -687,10 +965,12 @@ int main(void)
         if (items[i].kind == CB_SYNC_HOT_CUE_SET)
             CHECK_STR(items[i].cue.color, "blue");
     }
-    CHECK_EQ(plays, 2);
+    CHECK_EQ(plays, 4);
+    CHECK_EQ(n001, 2);
+    CHECK_EQ(n002, 2);
     CHECK_EQ(added, 1);
     CHECK_EQ(settings, 1);
-    CHECK_EQ(nb, 5);
+    CHECK_EQ(nb, 7);
     free(items);
 
     /* Unsynced changes block the export. */
@@ -701,22 +981,164 @@ int main(void)
     int idx = cb_track_hot_cue(one, 0);
     double before = idx >= 0 ? one->cues[idx].time : 0;
     int two_plays = track_named(&lib, "two.mp3")->play_count;
-    CHECK_EQ(cb_pull(&lib, stick, NULL, NULL), 5);
+    int one_plays = track_named(&lib, "one.flac")->play_count;
+    int three_plays = track_named(&lib, "three.wav")->play_count;
+    CHECK_EQ(cb_pull(&lib, stick, NULL, NULL), 7);
     idx = cb_track_hot_cue(one, 0);
     CHECK(idx >= 0 && fabs(one->cues[idx].time - before - 1.0) < 0.002);
     CHECK(idx >= 0 && !strcmp(one->cues[idx].color, "blue"));
     CHECK(cb_track_memory_cue_at(one, 10.0, 0.02) >= 0);
-    CHECK_EQ(track_named(&lib, "two.mp3")->play_count, two_plays + 1);
+    CHECK_EQ(track_named(&lib, "two.mp3")->play_count, two_plays + 2);
+    CHECK_EQ(track_named(&lib, "one.flac")->play_count, one_plays + 2);
+    /* The backfill's track was already counted by the old build's apply:
+     * not counted again. */
+    CHECK_EQ(track_named(&lib, "three.wav")->play_count, three_plays);
+    /* The stick's plays are on the app's History, as the player 0 rows
+     * named their CDJ sessions (the view reads deck_history; the play
+     * table alone would not show them there). HISTORY 003's came off the
+     * backfill, from its old marker. */
+    CBHistoryEntry *hist;
+    int nh;
+    CHECK_EQ(cb_library_history(&lib, &hist, &nh), 0);
+    int s001 = 0, s002 = 0, s003 = 0;
+    int renamed = 0;
+    for (int i = 0; i < nh; i++) {
+        if (hist[i].player != 0)
+            CHECK(false);
+        if (hist[i].session && !strcmp(hist[i].session, "HISTORY 001"))
+            s001++;
+        else if (hist[i].session && !strcmp(hist[i].session, "HISTORY 002"))
+            s002++;
+        else if (hist[i].session && !strcmp(hist[i].session, "HISTORY 003"))
+            s003++;
+        /* The old build's unnamed row, renamed in place: its time kept, "
+         * not a row added beside it. */
+        if (hist[i].track_id == track_named(&lib, "three.wav")->id &&
+            hist[i].played_at == 1000 && hist[i].session &&
+            !strcmp(hist[i].session, "HISTORY 003"))
+            renamed++;
+    }
+    CHECK(nh == 5 && s001 == 2 && s002 == 2 && s003 == 1 && renamed == 1);
+    for (int i = 0; i < nh; i++)
+        free(hist[i].session);
+    free(hist);
     bool tempo = false;
     for (int i = 0; i < lib.cfg.nb_player; i++)
         tempo |= !strcmp(lib.cfg.player[i].key, "tempo_range") && !strcmp(lib.cfg.player[i].value, "16");
     CHECK(tempo);
 
-    /* Synced: nothing left, plays not proposed twice, the export runs. */
+    /* The backfill's retry and its choice of row: HISTORY 004's track is
+     * in the session twice, a first pass renamed the first occurrence and
+     * failed (the marker still old, the second occurrence's row still the
+     * pull's, unnamed); HISTORY 005's track has a manual add at a time
+     * the play table carries no play and a pull's row on the play
+     * table's own time; HISTORY 006's name is wider than the sync item
+     * carries, so the backfill's row takes the apply's truncation. */
+    {
+        uint8_t *b, *plain;
+        size_t n, pn;
+        CHECK_EQ(read_stick("/PIONEER/rekordbox/exportLibrary.db", &b, &n), 0);
+        CHECK_EQ(cb_sqlcipher_decrypt(b, n, cb_onelibrary_passphrase, NULL, 0, &plain, &pn), 0);
+        free(b);
+        sqlite3 *db;
+        CHECK_EQ(cb_onelibrary_open_plain(plain, pn, &db), 0);
+        free(plain);
+        uint64_t id3 = track_named(&lib, "three.wav")->id;
+        uint64_t id2 = track_named(&lib, "two.mp3")->id;
+        uint64_t id4 = track_named(&lib, "four.m4a")->id;
+        char *sql = cb_asprintf("INSERT INTO history VALUES (4, 0, 'HISTORY 004', 0, 0);"
+                                "INSERT INTO history_content VALUES (4, %llu, 1), (4, %llu, 2);"
+                                "INSERT INTO history VALUES (5, 0, 'HISTORY 005', 0, 0);"
+                                "INSERT INTO history_content VALUES (5, %llu, 1);"
+                                "INSERT INTO history VALUES (6, 0, '%s', 0, 0);"
+                                "INSERT INTO history_content VALUES (6, %llu, 1);",
+                                (unsigned long long)id3, (unsigned long long)id3,
+                                (unsigned long long)id2, long_session_name, (unsigned long long)id4);
+        CHECK_EQ(sqlite3_exec(db, sql, NULL, NULL, NULL), SQLITE_OK);
+        free(sql);
+        sqlite3_int64 sz;
+        unsigned char *img = sqlite3_serialize(db, "main", &sz, 0);
+        sqlite3_close(db);
+        CHECK(img != NULL);
+        uint8_t *enc;
+        size_t en;
+        CHECK_EQ(cb_sqlcipher_encrypt(img, (size_t)sz, cb_onelibrary_passphrase, NULL, &enc, &en), 0);
+        sqlite3_free(img);
+        char *p = cb_stick_file(stick, "/PIONEER/rekordbox/exportLibrary.db");
+        CHECK_EQ(cb_file_write_atomic(p, enc, en), 0);
+        free(p);
+        free(enc);
+        /* HISTORY 004's rows, as the old build's pull left them, the
+         * first renamed by a backfill pass that failed on the second. */
+        CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "three.wav"), 2000, 0, "HISTORY 004"), 0);
+        CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "three.wav"), 2001, 0, NULL), 0);
+        /* HISTORY 005's rows: a manual add at a time no play was
+         * recorded, and the pull's row, the play table's own time. */
+        CBPlay *pl;
+        int np;
+        int64_t pull_at = 0;
+        CHECK_EQ(cb_library_plays(&lib, &pl, &np), 0);
+        for (int i = 0; i < np; i++)
+            if (pl[i].track_id == id2) {
+                pull_at = pl[i].played_at;
+                break;
+            }
+        free(pl);
+        CHECK(pull_at);
+        CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "two.mp3"), 500, 0, NULL), 0);
+        CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "two.mp3"), pull_at, 0, NULL), 0);
+        /* HISTORY 006's row, the pull's, unnamed. */
+        CHECK_EQ(cb_library_history_add(&lib, track_named(&lib, "four.m4a"), 3000, 0, NULL), 0);
+        char uuid[17], key[64], val[64];
+        uint8_t le[8];
+        CHECK_EQ(stick_uuid(uuid), 0);
+        cb_wr_le32(le, id3);
+        cb_wr_le32(le + 4, id3);
+        snprintf(key, sizeof(key), "sync.history.%s.o4", uuid);
+        snprintf(val, sizeof(val), "2:%08x", test_crc32(0, le, 8));
+        CHECK_EQ(cb_library_setting_set(&lib, key, val), 0);
+        cb_wr_le32(le, id2);
+        snprintf(key, sizeof(key), "sync.history.%s.o5", uuid);
+        snprintf(val, sizeof(val), "1:%08x", test_crc32(0, le, 4));
+        CHECK_EQ(cb_library_setting_set(&lib, key, val), 0);
+        cb_wr_le32(le, id4);
+        snprintf(key, sizeof(key), "sync.history.%s.o6", uuid);
+        snprintf(val, sizeof(val), "1:%08x", test_crc32(0, le, 4));
+        CHECK_EQ(cb_library_setting_set(&lib, key, val), 0);
+    }
+
+    /* Synced: nothing left, plays not proposed twice (the backfilled's
+     * neither, the marker now in the new form), the backfill took the
+     * pull's rows (004's second occurrence, 005's on the play table's
+     * time, the manual add's kept), the export runs. */
     CHECK_EQ(count_items(&lib, CB_SYNC_PLAY, &items, &nb), 0);
     CHECK_EQ(nb, 0);
     free(items);
     CHECK_EQ(cb_pull(&lib, stick, NULL, NULL), 0);
+    CHECK_EQ(cb_library_history(&lib, &hist, &nh), 0);
+    CHECK_EQ(nh, 10);
+    int s004 = 0, s005 = 0, unnamed = 0, long_ok = 0;
+    char expect[64];
+    memcpy(expect, long_session_name, sizeof(expect) - 1);
+    expect[sizeof(expect) - 1] = 0;
+    for (int i = 0; i < nh; i++) {
+        if (!strcmp(hist[i].session, "HISTORY 004"))
+            s004++;
+        else if (!strcmp(hist[i].session, "HISTORY 005"))
+            s005++;
+        else if (!hist[i].session[0])
+            unnamed++;
+        else if (hist[i].track_id == track_named(&lib, "four.m4a")->id &&
+                 hist[i].played_at == 3000 && !strcmp(hist[i].session, expect))
+            long_ok = 1;
+    }
+    CHECK_EQ(s004, 2);
+    CHECK_EQ(s005, 1);
+    CHECK_EQ(unnamed, 1);
+    CHECK(long_ok);
+    for (int i = 0; i < nh; i++)
+        free(hist[i].session);
+    free(hist);
     st = (Stages) { .quiet = true };
     CHECK_EQ(cb_export(&lib, stick, &opt, on_progress, &st), 0);
     /* Only three, whose cues the library changed, gets its analysis files
@@ -749,6 +1171,7 @@ int main(void)
     CHECK_EQ(cb_inspect(stick, on_line, NULL), 0);
 
     test_formats(&lib);
+    test_gain(&lib);
 
     cb_library_close(&lib);
     if (!failures)

@@ -74,14 +74,16 @@ static inline void cb_export_rate_text(int64_t rate, int64_t seconds_left, char 
  * 44.1 kHz and 16 bits, so it is the audio the analysis was made of; of
  * its one or two channels, stereo for more. FLAC (the default, level 8,
  * for the CDJ-2000NXS2 and later), WAV (every player reads it, the
- * CDJ-900 and the others before the CDJ-2000NXS2 included), or MP3 at
- * 320 kbit/s CBR. */
+ * CDJ-900 and the others before the CDJ-2000NXS2 included), MP3 at
+ * 320 kbit/s CBR, or AIFF (16-bit PCM, big-endian, with its ID3v2 tags
+ * and cover). */
 enum CBStickFormat {
     CB_STICK_FLAC = 0,
     CB_STICK_WAV,
     CB_STICK_MP3,
+    CB_STICK_AIFF,
 };
-/* "flac", "wav", "mp3"; the parse returns -1 for anything else. */
+/* "flac", "wav", "mp3", "aiff"; the parse returns -1 for anything else. */
 const char *cb_stick_format_name(int format);
 int  cb_stick_format_parse(const char *name);
 
@@ -92,6 +94,24 @@ typedef struct CBExportOptions {
     bool prune;                 /* delete files on the stick that are no longer exported */
     bool ignore_unsynced;       /* export even if the stick has changes not synced back */
     bool dry_run;               /* plan and check, report every copy/prune/rewrite, write nothing */
+    bool gain;                  /* the wildchild's gain pass at export (the
+                                    "Apply gain on USB export" toggle; the
+                                    cyanbox/wildchild.h feature, -ENOTSUP
+                                    without it): each encoded track is
+                                    decoded from the source (read-only,
+                                    never written), run through the chain
+                                    at gain_preset's target and ceiling,
+                                    and encoded to the export's staging
+                                    area before the stick write; a failure
+                                    (a bad preset, the limiter, a crash)
+                                    skips the track with its source file
+                                    untouched and no half-written
+                                    replacement. Off (default): a straight
+                                    copy or remux, the files as they are */
+    int  gain_preset;           /* gain's preset, cyanbox/wildchild.h
+                                    CBWildchildPreset (0 Balanced, 1
+                                    Festival, 2 Big Boost); only read when
+                                    gain is set */
     bool force_analysis;        /* re-analyse everything first */
     const char *device_name;    /* NULL: the config's, else the stick's label */
     CBExportStats *stats;       /* kept up to date while the export runs; may be NULL */
@@ -112,7 +132,20 @@ void cb_export_options_default(CBExportOptions *o);
  * A dry run reports, as "copy"/"skip"/"prune"/"rewrite" stages, what a real
  * run would do, so the interface can show the prune list and ask; one that
  * only the unsynced changes stop reports all of it too, then returns
- * -EBUSY as a real run would. */
+ * -EBUSY as a real run would.
+ *
+ * opt->gain (the cyanbox/wildchild.h feature): the gain pass runs strictly
+ * inside the export. Each encoded track is decoded from the source
+ * (read-only, never written), run through the chain at the preset's target
+ * and ceiling (opt->gain_preset), and encoded to a staging directory of its
+ * own before the stick write; the stick receives the staged file, and a
+ * failure skips the track with its source untouched and no half-written
+ * replacement. The plan records the pass in the file's identity (the
+ * learned files, the stick's), so a stick built with gain is rebuilt when
+ * the gain turns off or the preset changes, and vice versa. The pass
+ * reports each track as a "gain" stage line (the track, the applied gain,
+ * the cap that held it, the output's loudness) for the build log; a dry run
+ * says what it would do without applying it. */
 int  cb_export(CBLibrary *lib, const char *dest, const CBExportOptions *opt,
                cb_progress_cb cb, void *opaque);
 
@@ -133,6 +166,7 @@ enum CBTranscode {
     CB_TRANSCODE_STICK_FLAC,
     CB_TRANSCODE_STICK_WAV,
     CB_TRANSCODE_STICK_MP3,
+    CB_TRANSCODE_STICK_AIFF,
 };
 
 /* How a plan learns about the files. */
@@ -193,7 +227,9 @@ int  cb_inspect(const char *stick, cb_report_cb line, void *opaque);
  *    by the track id cyanbox wrote);
  *  - the play history it appended (export.pdb history tables and, on
  *    OneLibrary players, exportLibrary.db), as plays with times where the
- *    player recorded them;
+ *    player recorded them, named the history list they came off (a CDJ
+ *    keeps one per session; the OneLibrary DB on the stick carries its
+ *    lists, each a session);
  *  - My Settings files it wrote (PIONEER/{MY,MY2,DJMMY,DEV}SETTING.DAT), as
  *    name/value pairs that differ from the library's settings.
  * cb_stick_read parses all of it; cb_stick_diff compares it with the library
@@ -217,6 +253,7 @@ typedef struct CBSyncItem {
     int       slot;           /* hot cue slot for the hot cue kinds */
     int64_t   played_at;      /* CB_SYNC_PLAY: epoch seconds, 0 when the player gave no time */
     int       play_index;     /* position in the history list */
+    char      session[64];    /* CB_SYNC_PLAY: the history list's name (history004) */
     char      setting_key[48];    /* CB_SYNC_SETTING: "player.quantize" ...; CB_SYNC_PLAY: the history marker apply records */
     char      setting_value[32];
     char      setting_old[32];
@@ -238,11 +275,17 @@ typedef struct CBStickState {
  * a stick (a mistyped mount point), never a stick with nothing to sync. */
 int  cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out);
 void cb_stick_state_free(CBStickState *s);
-int  cb_stick_diff(const CBLibrary *lib, const CBStickState *s, CBSyncItem **items, int *nb);
+/* The non-const library: a pull by a build without the CDJ's sessions on
+ * the History left its marker in the old form; the first diff since then
+ * re-adds those plays to the History, once, with the list's name, before
+ * proposing anything. */
+int  cb_stick_diff(CBLibrary *lib, const CBStickState *s, CBSyncItem **items, int *nb);
 /* Applies every item with accepted == true: cues into the tracks (saved),
- * plays into the history (deduplicated against existing plays of the same
- * track within a minute), settings into lib->cfg (saved). Returns the
- * number applied. */
+ * plays into the play table and the History (the player 0 rows of
+ * deck_history, named the list they came off, so the History shows them in
+ * their own session node; a previous pull of the same list is not proposed
+ * again, by its marker setting), settings into lib->cfg (saved). Returns
+ * the number applied. */
 int  cb_stick_apply(CBLibrary *lib, const CBSyncItem *items, int nb, cb_progress_cb cb, void *opaque);
 /* read + diff + apply everything. Returns the number applied. */
 int  cb_pull(CBLibrary *lib, const char *stick, cb_progress_cb cb, void *opaque);

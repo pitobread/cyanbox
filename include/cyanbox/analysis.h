@@ -98,6 +98,13 @@ typedef struct CBAnalysisOptions {
     double prior_bpm;            /* tie-breaker only; 0 = default */
     bool   snap_bpm;             /* snap to integer/half BPM when the drift allows */
     bool   allow_sections;       /* split on real tempo/phase changes (default true) */
+    /* The constant-tempo lock (cyanbox/library.h's analysis.grid_lock):
+     * 0 = off, 1 = always, 2 = when the track's BPM (the grid's median,
+     * cb_grid_bpm_median) is within grid_lock_min..grid_lock_max, a 0
+     * bound open. When it applies, the grid is rebuilt at that BPM
+     * (cb_grid_lock_bpm) before the result is returned. Default 0. */
+    int    grid_lock;
+    double grid_lock_min, grid_lock_max;
     /* Keep the measured beats where a straight line does not hold them
      * (a dynamic grid, docs/BEATS.md); false: the best straight sections
      * everywhere (default true). */

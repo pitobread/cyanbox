@@ -42,6 +42,10 @@ typedef struct CBConfig {
     int    beatthis_batch;      /* Beat This! batch size (1..4), default 1 */
     bool   allow_sections;      /* tempo sections where the tempo or phase really changes,
                                    default true (CBAnalysisOptions.allow_sections) */
+    int    grid_lock;           /* the constant-tempo lock: 0 off, 1 always, 2 when the
+                                   track's BPM is within grid_lock_min..grid_lock_max
+                                   (a 0 bound open); default 0 */
+    double grid_lock_min, grid_lock_max;   /* the lock's fixed range in BPM, 0 = open */
     unsigned analyse_what;      /* CBAnalyseWhat the interface's Analyse asks for,
                                    default CB_ANALYSE_ALL */
 
@@ -50,11 +54,25 @@ typedef struct CBConfig {
                                    (or its file re-read); default false: the comment
                                    is the user's, and starts empty */
 
+    /* wildchild.* (cyanbox/wildchild.h) */
+    bool   wildchild_enabled;   /* measure a track's loudness when it is
+                                   imported (read-only: the file is never
+                                   touched); default false */
+    int    wildchild_preset;    /* the preset the Condition action bakes into
+                                   a track's file, by its name: 0 balanced
+                                   (default), 1 festival, 2 big boost */
+
     /* export.* */
     char   key_notation[8];     /* classic (default), camelot, open */
     bool   export_pdb, export_onelibrary;   /* both default true */
     int    export_format;       /* the stick's audio: 0 flac, 1 wav, 2 mp3
                                    (cyanbox/export.h CBStickFormat) */
+    bool   export_gain;         /* the Apply Gain on USB Export checkbox:
+                                   run the wildchild gain pass at the export
+                                   (the source files stay read-only); default
+                                   false: a straight copy/remux */
+    int    export_gain_preset;  /* its preset: 0 balanced (default), 1
+                                   festival, 2 big boost */
     char  *device_name;         /* NULL = stick's label */
     int    background_color;    /* the players' background for the stick's library:
                                    0 default, 1..8 pink..purple (cyanbox/colors.h) */
@@ -84,6 +102,7 @@ typedef struct CBConfig {
     int   phrase_bars;          /* the phrase marker's period in bars from the
                                    grid's first beat, 0 = off; 4 */
     float split_player, split_tree;   /* remembered splitter positions, 0 = default */
+    bool  info_collapsed;             /* the INFO panel tucked into its strip */
 } CBConfig;
 
 void cb_config_free(CBConfig *c);
@@ -218,21 +237,33 @@ typedef struct CBPlay { int64_t track_id, played_at; } CBPlay;
 int      cb_library_plays(CBLibrary *lib, CBPlay **out, int *nb);
 /* The History: a row for each track a deck on PRO DJ LINK played straight
  * on for 1.5 minutes (src/app/link.c), when it started, and for each one
- * added to it by hand, kept in the library. */
+ * added to it by hand, kept in the library. The CDJ's plays read off the
+ * stick at sync carry the history list they came off (session): the
+ * sessions shown apart, in their own node. */
 typedef struct CBHistoryEntry {
     int64_t  id;
     uint64_t track_id;
     int64_t  played_at;         /* epoch seconds */
     int      player;            /* the deck's number, 0 added by hand */
+    char    *session;           /* the CDJ's list name, "" the rest */
 } CBHistoryEntry;
-int      cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, int player);
+int      cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, int player,
+                                const char *session);
 /* Every row, oldest first (by played_at, then as added); the caller frees
- * the array. */
+ * each session and the array. */
 int      cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb);
+/* The History's text backup: the rows to a file the user picks (one session's
+ * when `session` is non-empty, the whole otherwise), in the order played (a
+ * session's, the mix's order), written atomically. 0, or negative the errno. */
+int      cb_library_history_export_text(const CBLibrary *lib, const char *path, const char *session);
 /* Every row of a track: how many there were. */
 int      cb_library_history_remove(CBLibrary *lib, uint64_t track_id);
 /* One row, by its CBHistoryEntry.id: 1, or 0 when there is none. */
 int      cb_library_history_remove_entry(CBLibrary *lib, int64_t id);
+/* One row, by its CBHistoryEntry.id: names the CDJ session the row came
+ * off, only while the row's is still "" (a pull by a build before the
+ * sessions): 1 renamed, 0 already named or none. */
+int      cb_library_history_set_session(CBLibrary *lib, int64_t id, const char *session);
 /* Moves a track to a new path (the file was moved by the user). */
 int      cb_library_relocate(CBLibrary *lib, CBTrack *t, const char *new_abs_path);
 /* The tracks changed since the last call (`*ids`, the caller's to free;

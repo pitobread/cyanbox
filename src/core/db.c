@@ -3,9 +3,10 @@
 /* The library database: the SQLite connection, the schema, the cached
  * statements, transactions and error mapping.
  *
- * Schema version 2 (PRAGMA user_version = 2, application_id = 'CBOX').
- * Version 1 (the first release) has no track.bar_one; it is migrated at
- * open (a constant DEFAULT: stored in the schema, no table rewrite).
+ * Schema version 4 (PRAGMA user_version = 4, application_id = 'CBOX').
+ * Version 1 (the first release) has no track.bar_one, version 3 no
+ * deck_history.session; both are migrated at open (a constant DEFAULT:
+ * stored in the schema, no table rewrite).
  * Tables are STRICT so a wrong type is an error instead of a silent
  * conversion, and every row that belongs to a track or a playlist goes
  * with it (ON DELETE CASCADE, foreign keys on for every connection).
@@ -66,9 +67,12 @@
  *   play            track_id, played_at (one row per play)
  *   deck_history    id (AUTOINCREMENT), track_id, played_at (epoch seconds:
  *                   when it started playing, or was added), player (the
- *                   deck's number on PRO DJ LINK, 0 added by hand): the
- *                   History, a row per track a deck played straight on for
- *                   1.5 minutes (src/app/link.c) and per one added to it
+ *                   deck's number on PRO DJ LINK, 0 added by hand), session
+ *                   (the CDJ's history list name a sync read it off, "" the
+ *                   decks' and the manual adds): the History, a row per
+ *                   track a deck played straight on for 1.5 minutes
+ *                   (src/app/link.c) and per one added to it, the CDJ's
+ *                   sessions shown apart, in their own node
  *   playlist        id (AUTOINCREMENT), parent_id (NULL: root), name, is_folder,
  *                   position (dense among all children of the parent)
  *   playlist_entry  playlist_id, position (dense), track_id; a track at most
@@ -105,7 +109,8 @@ const char *const cb_track_file_cols[CB_TRACK_FILE_COLS] = {
     "sample_rate", "channels", "bit_rate", "bit_depth", "has_artwork",
     "file_title", "file_artist", "file_album", "file_album_artist", "file_genre",
     "file_label", "file_remixer", "file_composer", "file_original_artist", "file_comment",
-    "file_year", "file_track_number", "file_disc_number",
+    "file_year", "file_track_number", "file_disc_number", "wc_preset",
+    "wc_lufs", "wc_peak"
 };
 
 const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS] = {
@@ -121,7 +126,7 @@ const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS] = {
 
 /* --------------------------------------------------------------- schema */
 
-#define CB_DB_SCHEMA 2
+#define CB_DB_SCHEMA 5
 
 static const char schema[] =
     "CREATE TABLE track ("
@@ -151,6 +156,9 @@ static const char schema[] =
     "  file_year            INTEGER NOT NULL DEFAULT 0,"
     "  file_track_number    INTEGER NOT NULL DEFAULT 0,"
     "  file_disc_number     INTEGER NOT NULL DEFAULT 0,"
+    "  wc_preset            TEXT,"
+    "  wc_lufs              REAL NOT NULL DEFAULT 0,"
+    "  wc_peak              REAL NOT NULL DEFAULT 0,"
     "  title                TEXT,"
     "  artist               TEXT,"
     "  album                TEXT,"
@@ -261,7 +269,8 @@ static const char schema[] =
     "  id        INTEGER PRIMARY KEY AUTOINCREMENT,"
     "  track_id  INTEGER NOT NULL REFERENCES track(id) ON DELETE CASCADE,"
     "  played_at INTEGER NOT NULL,"
-    "  player    INTEGER NOT NULL"
+    "  player    INTEGER NOT NULL,"
+    "  session   TEXT NOT NULL DEFAULT ''"
     ") STRICT;"
     "CREATE INDEX deck_history_track ON deck_history(track_id);"
 
@@ -296,10 +305,12 @@ static const char *const fixed_sql[CB_STMT_NB] = {
     [CB_STMT_TRACK_PATH]      = "UPDATE track SET path = ?2, missing = ?3 WHERE id = ?1",
     [CB_STMT_TRACK_PLAYED]    = "UPDATE track SET play_count = ?2, last_played = ?3 WHERE id = ?1",
     [CB_STMT_PLAY_INSERT]     = "INSERT INTO play (track_id, played_at) VALUES (?1, ?2)",
-    [CB_STMT_HISTORY_INSERT]  = "INSERT INTO deck_history (track_id, played_at, player) "
-                                "VALUES (?1, ?2, ?3)",
+    [CB_STMT_HISTORY_INSERT]  = "INSERT INTO deck_history (track_id, played_at, player, session) "
+                                "VALUES (?1, ?2, ?3, ?4)",
     [CB_STMT_HISTORY_DELETE]  = "DELETE FROM deck_history WHERE track_id = ?1",
     [CB_STMT_HISTORY_DELETE_ENTRY] = "DELETE FROM deck_history WHERE id = ?1 RETURNING track_id",
+    [CB_STMT_HISTORY_SESSION]     = "UPDATE deck_history SET session = ?2 WHERE id = ?1 AND session = '' "
+                                    "RETURNING track_id",
     [CB_STMT_SECTION_CLEAR]   = "DELETE FROM grid_section WHERE track_id = ?1",
     [CB_STMT_SECTION_INSERT]  = "INSERT INTO grid_section (track_id, idx, start, bpm, beat, "
                                 "measured) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -640,14 +651,42 @@ static int create(CBDb *db, int64_t version)
         snprintf(stamp, sizeof(stamp), "PRAGMA user_version = %d; PRAGMA application_id = %d",
                  CB_DB_SCHEMA, CB_DB_APPLICATION_ID);
         ret = cb_db_exec(db, schema);
-        if (ret >= 0)
+        if (ret >= 0) {
             ret = cb_db_exec(db, stamp);
-    } else if (ret >= 0 && now == 1) {
-        /* v1 to v2: the bar 1 anchor. A constant DEFAULT lives in the
-         * schema itself, so no table rewrite; existing rows read 0. */
-        ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN bar_one REAL NOT NULL DEFAULT 0");
-        if (ret >= 0)
-            ret = cb_db_exec(db, "PRAGMA user_version = 2");
+            if (ret >= 0)
+                ret = pragma_int(db, "PRAGMA user_version", &now);
+        }
+    }
+    /* Each older schema gains what the next one added, one step per pass,
+     * until the library is at this schema: v1 the bar 1 anchor (a constant
+     * DEFAULT lives in the schema itself, so no table rewrite; existing
+     * rows read 0), v2 the wildchild marker (NULL), v3 the CDJ session the
+     * History row came off ("": the decks' and the manual adds), v4 the
+     * wildchild loudness stats (0/0: never measured). */
+    char step[48];
+    while (ret >= 0 && now < CB_DB_SCHEMA) {
+        if (now == 1)
+            ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN bar_one REAL NOT NULL DEFAULT 0");
+        else if (now == 2)
+            ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN wc_preset TEXT");
+        else if (now == 3)
+            ret = cb_db_exec(db, "ALTER TABLE deck_history ADD COLUMN session TEXT NOT NULL DEFAULT ''");
+        else if (now == 4) {
+            ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN wc_lufs REAL NOT NULL DEFAULT 0");
+            if (ret >= 0)
+                ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN wc_peak REAL NOT NULL DEFAULT 0");
+        }
+        else {
+            cb_err("%s: at schema %lld, this build migrates up from 1, 2 and 3",
+                   db->path, (long long)now);
+            ret = CB_ERROR(EPROTO);
+        }
+        if (ret >= 0) {
+            snprintf(step, sizeof(step), "PRAGMA user_version = %lld", (long long)now + 1);
+            ret = cb_db_exec(db, step);
+            if (ret >= 0)
+                ret = pragma_int(db, "PRAGMA user_version", &now);
+        }
     }
     if (ret < 0) {
         cb_db_rollback(db);

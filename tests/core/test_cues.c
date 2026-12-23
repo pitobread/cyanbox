@@ -263,6 +263,44 @@ static void test_loop_before_zero(void)
     cb_track_free(t);
 }
 
+/* A cue before the grid's first beat is off the grid: it keeps its time
+ * and its loop, absolute, and a grid edit carries it not at all. (The
+ * grid's first beat is where the music starts, not where the track does.
+ * A cue on the grid's first beat, as test_loop_before_zero has, is on the
+ * grid and stays musical.) */
+static void test_cue_before_start(void)
+{
+    CBTrack *t = cb_track_new("/music/z.flac");
+    /* The music starts at 2.0 (a downbeat). */
+    cb_grid_add_section(&t->grid, 2.0, 120.0, 1);
+
+    CBCue c = cue(0.5, -1);
+    c.loop_end = 1.5;
+    cb_cue_attach_to_grid(&c, &t->grid);
+    CHECK(!cb_cue_is_musical(&c) && cb_cue_is_loop(&c));
+    CHECK(isnan(c.grid_beat) && isnan(c.loop_beats));
+    CHECK(c.time == 0.5 && c.loop_end == 1.5);
+    CHECK(cb_track_add_cue(t, &c) == 0);
+
+    /* A cue on the grid is musical, as before. */
+    CBCue m = cue(2.5, -1);
+    cb_cue_attach_to_grid(&m, &t->grid);
+    CHECK(cb_cue_is_musical(&m) && m.grid_beat == 1.0 && m.time == 2.5);
+    CHECK(cb_track_add_cue(t, &m) == 1);
+
+    /* A grid edit carries the musical cue and leaves the absolute one.
+     * (Reanchoring does the same: it touches only musical cues.) */
+    cb_grid_shift(&t->grid, -1.0);
+    cb_track_resolve_cues(t);
+    CHECK(t->cues[0].time == 0.5 && t->cues[0].loop_end == 1.5
+          && !cb_cue_is_musical(&t->cues[0]));
+    CHECK(cb_cue_is_musical(&t->cues[1]) && t->cues[1].time == 1.5);
+    cb_track_reanchor_cues(t);
+    CHECK(t->cues[0].time == 0.5 && t->cues[0].loop_end == 1.5
+          && !cb_cue_is_musical(&t->cues[0]));
+    cb_track_free(t);
+}
+
 int main(void)
 {
     test_cue_list();
@@ -270,5 +308,6 @@ int main(void)
     test_reanchor();
     test_meta();
     test_loop_before_zero();
+    test_cue_before_start();
     return test_done("core_cues");
 }

@@ -100,8 +100,8 @@ static const char usage_text[] =
     "      -p, --playlist NAME  only this playlist and its tracks (repeatable)\n"
     "      --prune              delete files on the stick that are no longer exported\n"
     "      --format F           the audio, every track encoded at 16-bit/44.1 kHz: flac,\n"
-    "                           wav (for players before the CDJ-2000NXS2: no FLAC there)\n"
-    "                           or mp3 (320 kbit/s); default export.format (flac)\n"
+    "                           wav (for players before the CDJ-2000NXS2: no FLAC there),\n"
+    "                           mp3 (320 kbit/s) or aiff; default export.format (flac)\n"
     "      --ignore-unsynced    export although the stick has player changes not synced\n"
     "      -n, --dry-run        print what would be copied and deleted, write nothing\n"
     "  inspect STICK            re-read and validate a stick\n"
@@ -1127,6 +1127,11 @@ static int cmd_add(Cli *cli, int argc, char **argv)
         if (t)
             push_unique(&tracks, t);
     }
+    /* Wildchild's measure (read-only: the files stay as they are, the
+     * rows keep the loudness the export's gain will work from); a failure
+     * is already warned, and the import goes on. */
+    for (size_t i = 0; i < tracks.nb; i++)
+        cb_app_wildchild_measure(&cli->app, *(CBTrack **)cb_array_at(&tracks, i));
     int failed = analyse_tracks(cli, tracks.data, (int)tracks.nb, CB_ANALYSE_ALL, false, false);
 
     cb_array_free(&tracks);
@@ -1778,7 +1783,7 @@ static int cmd_export(Cli *cli, int argc, char **argv)
             opt.prune = true;
         } else if ((r = opt_value(cli, argc, argv, &i, NULL, "--format", &val))) {
             if (r < 0 || (format = cb_stick_format_parse(val)) < 0) {
-                code = usage_error(cli, "export: --format takes flac, wav or mp3");
+                code = usage_error(cli, "export: --format takes flac, wav, mp3 or aiff");
                 goto end;
             }
         } else if (opt_flag(cli, argv[i], NULL, "--ignore-unsynced")) {
@@ -1895,6 +1900,10 @@ static int cmd_export(Cli *cli, int argc, char **argv)
     opt.playlists = playlists.nb ? (const CBPlaylist *const *)playlists.data : NULL;
     opt.nb_playlists = (int)playlists.nb;
     opt.format = format >= 0 ? format : lib->cfg.export_format;
+    /* The gain pass and its preset, from the config (the GUI's Apply Gain
+     * checkbox starts from the same keys). */
+    opt.gain = lib->cfg.export_gain;
+    opt.gain_preset = lib->cfg.export_gain_preset;
 
     ProgressCtx ctx = {
         .tty       = isatty(STDOUT_FILENO),

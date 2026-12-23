@@ -8,3 +8,4 @@ subprojects/.wraplock
 models/*
 !models/beat-this-f16.gguf
 !models/README.md
+test-tmp/

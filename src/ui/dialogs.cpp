@@ -336,6 +336,144 @@ static void relocate(UiState *ui)
     ImGui::EndPopup();
 }
 
+/* -------------------------------------------------- Save a playlist / history */
+
+// A filesystem-safe filename from `name` (the path-breaking chars to '-').
+static void save_safe_name(char *buf, size_t size, const char *name)
+{
+    size_t o = 0;
+    for (size_t i = 0; name && name[i] && o + 1 < size; i++) {
+        unsigned char c = (unsigned char)name[i];
+        bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                  || c == ' ' || c == '.' || c == '_' || c == '-';
+        buf[o++] = ok ? (char)c : '-';
+    }
+    buf[o] = '\0';
+    if (!o)
+        snprintf(buf, size, "item");
+}
+
+// <home>/<name>, for a dialog's pre-filled destination.
+static std::string save_home_path(const std::string &name)
+{
+    const char *home = getenv("HOME");
+    return std::string(home && *home ? home : "/tmp") + "/" + name;
+}
+
+void ui_open_save_playlist(UiState *ui, CBPlaylist *p)
+{
+    if (!ui || !p)
+        return;
+    char safe[512];
+    save_safe_name(safe, sizeof(safe), p->name);
+    ui->dlg_save = true;
+    ui->save_kind = 0;
+    ui->save_playlist = p;
+    ui->save_session.clear();
+    snprintf(ui->save_title, sizeof(ui->save_title), "Save playlist as m3u8");
+    ui->save_path = save_home_path(safe) + ".m3u8";
+}
+
+void ui_open_save_history(UiState *ui, const std::string &session)
+{
+    if (!ui)
+        return;
+    char safe[512];
+    ui->dlg_save = true;
+    ui->save_kind = 1;
+    ui->save_playlist = nullptr;
+    ui->save_session = session;
+    if (session.empty()) {
+        snprintf(ui->save_title, sizeof(ui->save_title), "Save history as text");
+        ui->save_path = save_home_path("cyanbox-history.txt");
+    } else {
+        save_safe_name(safe, sizeof(safe), session.c_str());
+        snprintf(ui->save_title, sizeof(ui->save_title), "Save session as text");
+        ui->save_path = save_home_path(std::string("cyanbox-") + safe + ".txt");
+    }
+}
+
+// The playlist is still in the tree (defined below, as the export's prune
+// uses it): the dialog is not modal, so the tree can delete it while open.
+static bool playlist_in(const CBPlaylistFolder *f, const CBPlaylist *p);
+
+static void save_dialog(UiState *ui)
+{
+    CBApp *app = ui->app;
+    if (!ui->dlg_save || !app)
+        return;
+    bool open = true;
+    ui_centre_next(ui, 560, 0);
+    ImGuiWindowFlags wf = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                          ImGuiWindowFlags_AlwaysAutoResize;
+    if (!ImGui::Begin("##cyanbox_save", &open, wf)) {
+        ImGui::End();
+        return;
+    }
+    ui_escape_closes(&open);
+    ui_settle_centred();
+    if (!open)
+        ui->dlg_save = false;
+
+    ImGui::PushFont(ui->font_bold, 0.0f);
+    ImGui::TextUnformatted(ui->save_title);
+    ImGui::PopFont();
+    ImGui::Spacing();
+
+    bool playlist_ok = false;
+    if (ui->save_kind == 0)
+        playlist_ok = ui->save_playlist != nullptr &&
+                      playlist_in(app->lib.root_folder, ui->save_playlist);
+
+    char summary[256];
+    if (ui->save_kind == 0) {
+        if (playlist_ok)
+            snprintf(summary, sizeof(summary),
+                     "Playlist \"%s\" — %d track%s → an m3u8 (the tracks in order)",
+                     ui->save_playlist->name, ui->save_playlist->nb,
+                     ui->save_playlist->nb == 1 ? "" : "s");
+        else
+            snprintf(summary, sizeof(summary), "The playlist is gone — nothing to save.");
+    } else if (ui->save_session.empty())
+        snprintf(summary, sizeof(summary), "Every history entry → a plain-text file");
+    else
+        snprintf(summary, sizeof(summary),
+                 "Session \"%s\" → a plain-text file (in the order played)",
+                 ui->save_session.c_str());
+    ImGui::TextWrapped("%s", summary);
+    ImGui::Spacing();
+
+    ImGui::SetNextItemWidth(PX(500));
+    ui_input_string("##save_path", "Destination (e.g. ~/My Mix.m3u8)", &ui->save_path);
+    ImGui::SetKeyboardFocusHere(-1);
+
+    bool can_save = (ui->save_kind == 0 ? playlist_ok : true) && !ui->save_path.empty();
+    ImGui::BeginDisabled(!can_save);
+    if (ImGui::Button("Save", ImVec2(PX(110), 0))) {
+        const std::string path = ui->save_path;
+        int ret;
+        const char *what;
+        if (ui->save_kind == 0) {
+            ret = cb_library_playlist_export_m3u(&app->lib, ui->save_playlist, path.c_str());
+            what = "playlist";
+        } else {
+            ret = cb_library_history_export_text(&app->lib, path.c_str(),
+                                                 ui->save_session.c_str());
+            what = "history";
+        }
+        if (ret < 0)
+            cb_app_set_status(app, "Could not save the %s: %s", what, strerror(-ret));
+        else
+            cb_app_set_status(app, "Saved the %s to %s", what, path.c_str());
+        ui->dlg_save = false;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(PX(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+        open = false;
+    ImGui::End();
+}
+
 /* -------------------------------------------------------- analysis settings */
 
 struct BpmPreset { const char *label; double lo, hi; };
@@ -424,11 +562,41 @@ static void analysis_settings(UiState *ui)
     }
     ImGui::TextDisabled("Waveforms are always made.");
 
+    ImGui::SeparatorText("Track conditioning");
+    bool wce = cfg->wildchild_enabled;
+    if (ImGui::Checkbox("Measure loudness on import", &wce)) {
+        cfg->wildchild_enabled = wce;
+        changed = true;
+    }
+    ImGui::SetItemTooltip("Reads each imported file and measures its loudness and true peak "
+                          "(EBU R128 integrated and the 4x true peak); the file is never "
+                          "modified. The numbers sit on the track's row and say what the "
+                          "export's Apply Gain will do with it.");
+    static const char *const wc_presets[] = { "Balanced (-11 LUFS)", "Festival (-9 LUFS)",
+                                              "Big Boost (-7.5 LUFS)" };
+    int wc_preset = cfg->wildchild_preset;
+    if (wc_preset < 0 || wc_preset >= (int)(sizeof(wc_presets) / sizeof(wc_presets[0])))
+        wc_preset = 0;
+    ImGui::SetNextItemWidth(PX(200));
+    if (ImGui::BeginCombo("Preset", wc_presets[wc_preset])) {
+        for (size_t i = 0; i < sizeof(wc_presets) / sizeof(wc_presets[0]); i++) {
+            if (ImGui::Selectable(wc_presets[i], (int)i == wc_preset)) {
+                cfg->wildchild_preset = (int)i;
+                changed = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("The preset the Condition action (a track's context menu) bakes "
+                          "into a track's file, in place: re-encoded to the preset's loudness "
+                          "with its peak held CDJ-safe (and the clips rebuilt).");
+
+    ImGui::SeparatorText("Beat analysis");
     int bt_batch = cfg->beatthis_batch;
     if (bt_batch < 1 || bt_batch > 4)
         bt_batch = 1;
     ImGui::SetNextItemWidth(PX(120));
-    if (ImGui::SliderInt("Beat This batch size", &bt_batch, 1, 4)) {
+    if (ImGui::SliderInt("Processing streams", &bt_batch, 1, 4)) {
     cfg->beatthis_batch = bt_batch;
     changed = true;
 }
@@ -454,6 +622,33 @@ ImGui::SetItemTooltip("Chunks processed at once on GPU (1-2 helps avoid ring tim
     changed |= ImGui::Checkbox("Snap to whole BPM when the track allows", &cfg->snap_bpm);
     changed |= ImGui::Checkbox("Allow tempo sections", &cfg->allow_sections);
     ImGui::SetItemTooltip("Split the grid where the tempo or phase really changes.");
+    static const char *const lock_modes[] = { "Off", "Always", "In range" };
+    int lock = cfg->grid_lock;
+    if (lock < 0 || lock > 2)
+        lock = 0;
+    ImGui::SetNextItemWidth(PX(200));
+    if (ImGui::Combo("Lock the grid to one tempo", &lock, lock_modes, 3)) {
+        cfg->grid_lock = lock;
+        changed = true;
+    }
+    ImGui::SetItemTooltip("Fixed-tempo tracks (drum & bass, ...): one tempo and one beat spacing "
+                          "across the whole track, so a drumless breakdown the analysis hears in "
+                          "half time stays at the track's tempo on the players and on the "
+                          "stick's Pioneer grid (PQTZ).");
+    if (lock == 2) {
+        int lo = (int)cfg->grid_lock_min, hi = (int)cfg->grid_lock_max;
+        if (lo < 0) lo = 0;
+        if (hi < 0) hi = 0;
+        if (lo > 250) lo = 250;
+        if (hi > 250) hi = 250;
+        ImGui::SetNextItemWidth(PX(120));
+        if (ImGui::SliderInt("Range min BPM (0 = open)", &lo, 0, 250) ||
+            ImGui::SliderInt("Range max BPM (0 = open)", &hi, 0, 250)) {
+            cfg->grid_lock_min = lo;
+            cfg->grid_lock_max = hi;
+            changed = true;
+        }
+    }
     ImGui::SeparatorText("Cues");
     changed |= ImGui::Checkbox("Memory cue where the drums come in", &cfg->auto_cues);
     ImGui::Spacing();
@@ -966,7 +1161,10 @@ static void export_dialog(UiState *ui)
             "FLAC (the CDJ-2000NXS2 and later)",
             "WAV (every player, the CDJ-900 included)",
             "MP3, 320 kbit/s",
+            "AIFF (16-bit PCM, its tags and cover)",
         };
+        if (es.format < 0 || es.format >= (int)IM_ARRAYSIZE(formats))
+            es.format = 0;
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Audio");
         ImGui::SameLine();
@@ -974,7 +1172,29 @@ static void export_dialog(UiState *ui)
         ImGui::Combo("##format", &es.format, formats, IM_ARRAYSIZE(formats));
         ui_tooltip("Every track is encoded as it is written, 16-bit at 44.1 kHz, from the very "
                    "audio the analysis was made of. WAV is for the CDJ-900 and the other players "
-                   "that read no FLAC.");
+                   "that read no FLAC. AIFF is 16-bit PCM in the player's own container, with "
+                   "its tags and cover as ID3v2.");
+        {
+            static const char *const gain_presets[] = { "Balanced (-11 LUFS)", "Festival (-9 LUFS)",
+                                                        "Big Boost (-7.5 LUFS)" };
+            if (es.gain_preset < 0 || es.gain_preset >= (int)IM_ARRAYSIZE(gain_presets))
+                es.gain_preset = 0;
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted("Gain");
+            ImGui::SameLine();
+            ImGui::Checkbox("Apply Gain", &es.gain);
+            ui_tooltip("The Wildchild's gain pass, strictly at the export: each track is read "
+                       "as a read-only source, its loudness measured (EBU R128) and one constant "
+                       "gain toward the preset applied (the headroom's cap first), the limiter "
+                       "crosses only what the gain lets past the ceiling. The files in the "
+                       "library are never changed - a bad preset or a crash at the export can "
+                       "never corrupt them. Off: the stick gets the source's audio as it is.");
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(PX(240));
+            ImGui::BeginDisabled(!es.gain);
+            ImGui::Combo("##gain_preset", &es.gain_preset, gain_presets, IM_ARRAYSIZE(gain_presets));
+            ImGui::EndDisabled();
+        }
         background_picker(ui);
         ImGui::TextDisabled("Files already on the stick are skipped. Tracks no longer exported\n"
                             "are deleted from the stick only after you confirm.");
@@ -1158,16 +1378,25 @@ static void sync_detail(const CBSyncItem *it, char *buf, size_t size)
         else
             snprintf(buf, size, "at %.15s%s%s%s", t, len, it->cue.name[0] ? " - " : "", it->cue.name);
         break;
-    case CB_SYNC_PLAY:
+    case CB_SYNC_PLAY: {
+        // The list it came off (a CDJ keeps one per session), its entry
+        // number in the list, the time where the player gave one.
+        char lead[80] = "";
+        if (it->session[0])
+            snprintf(lead, sizeof(lead), "%s, entry %d", it->session, it->play_index + 1);
+        else
+            snprintf(lead, sizeof(lead), "history entry %d", it->play_index + 1);
         if (it->played_at > 0) {
             time_t tt = (time_t)it->played_at;
             struct tm tm;
+            char when[32];
             localtime_r(&tt, &tm);
-            strftime(buf, size, "played %Y-%m-%d %H:%M", &tm);
-        } else {
-            snprintf(buf, size, "played (history entry %d, no time)", it->play_index + 1);
-        }
+            strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm);
+            snprintf(buf, size, "%s, played %s", lead, when);
+        } else
+            snprintf(buf, size, "%s, no time", lead);
         break;
+    }
     case CB_SYNC_SETTING: {
         // As the Player settings dialog shows them: both values are in
         // the listed form (cb_stick_diff decodes the stick's bytes and the
@@ -1968,6 +2197,7 @@ void ui_dialogs(UiState *ui)
 {
     confirm_remove(ui);
     relocate(ui);
+    save_dialog(ui);
     analysis_settings(ui);
     settings_dialog(ui);
     export_dialog(ui);

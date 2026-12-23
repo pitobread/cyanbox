@@ -110,8 +110,13 @@ static double grid_point(const CBDeckCtl *c, const CBGrid *g, double t)
 static double snap(const CBDeckCtl *c, double t, double duration)
 {
     const CBGrid *g = grid(c);
-    if (c->quantize && g)
-        t = grid_point(c, g, t);
+    if (c->quantize && g) {
+        /* A point before the grid's first beat has no grid to quantize
+         * against: it keeps the time it was given. (The grid's first
+         * beat is where the music starts, not where the track does.) */
+        if (t >= g->sections[0].start)
+            t = grid_point(c, g, t);
+    }
     return CB_CLAMP(t, 0.0, duration);
 }
 
