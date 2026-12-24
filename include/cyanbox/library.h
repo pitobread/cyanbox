@@ -341,5 +341,8 @@ CBPlaylist       *cb_library_playlist_find(const CBLibrary *lib, const char *nam
 /* m3u8 import/export (paths relative to the file, resolved on read). */
 int   cb_library_playlist_import_m3u(CBLibrary *lib, CBPlaylistFolder *in, const char *m3u_path, CBPlaylist **out);
 int   cb_library_playlist_export_m3u(const CBLibrary *lib, const CBPlaylist *p, const char *m3u_path);
+/* The playlist's tracks as plain text: one "display<TAB>path" line each,
+ * under a '#' header naming the playlist. */
+int   cb_library_playlist_export_text(const CBLibrary *lib, const CBPlaylist *p, const char *path);
 
 #endif /* CYANBOX_LIBRARY_H */

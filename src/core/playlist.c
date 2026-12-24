@@ -1146,6 +1146,36 @@ static char *relative_path(const char *from, const char *to)
     return out;
 }
 
+int cb_library_playlist_export_text(const CBLibrary *lib, const CBPlaylist *p, const char *path)
+{
+    char *abs = cb_path_abs(path);
+    if (!abs)
+        return CB_ERROR(ENOENT);
+    char *text = NULL;
+    size_t size = 0;
+    FILE *f = open_memstream(&text, &size);
+    int ret = f ? 0 : CB_ERROR(ENOMEM);
+    if (f) {
+        fprintf(f, "# cyanbox playlist: %s\n", p->name);
+        for (int i = 0; ret >= 0 && i < p->nb; i++) {
+            const CBTrack *t = cb_library_find_id(lib, p->track_ids[i]);
+            if (!t)
+                continue;
+            char display[512];
+            fprintf(f, "%s\t%s\n", cb_track_display(t, display, sizeof(display)), t->path);
+        }
+        if (fclose(f) && ret >= 0)
+            ret = CB_ERROR(ENOMEM);
+    }
+    if (ret >= 0)
+        ret = cb_file_write_atomic(abs, text, size);
+    if (ret < 0)
+        cb_err("cannot write %s: %s", abs, strerror(-ret));
+    free(text);
+    free(abs);
+    return ret;
+}
+
 int cb_library_playlist_export_m3u(const CBLibrary *lib, const CBPlaylist *p, const char *m3u_path)
 {
     char *abs = cb_path_abs(m3u_path);

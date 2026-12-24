@@ -340,24 +340,41 @@ void ui_open_convert_history(UiState *ui, const std::string &session)
 {
     ui->hist_playlist_session = session;
     snprintf(ui->hist_playlist_buf, sizeof(ui->hist_playlist_buf), "%s", session.c_str());
-    ui->want_hist_playlist = true;
+    ui->dlg_convert = true;
 }
 
+// A plain window, not a modal popup: the convert is opened from the History
+// session's context menu, and a modal opened from inside a still-open popup
+// trips ImGui's dimmed-background assertion (RenderDimmedBackgroundBehindWindow's
+// ElemCount == 6). The save dialog's window pattern has no such background.
 static void convert_history(UiState *ui)
 {
     CBApp *app = ui->app;
-    if (ui->want_hist_playlist) {
-        ImGui::OpenPopup("Convert to playlist");
-        ui->want_hist_playlist = false;
-    }
-    ui_centre_next(ui, 460, 0);
-    if (!ImGui::BeginPopupModal("Convert to playlist", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    if (!ui->dlg_convert || !app)
         return;
+    bool open = true;
+    ui_centre_next(ui, 460, 0);
+    ImGuiWindowFlags wf = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                          ImGuiWindowFlags_AlwaysAutoResize;
+    if (!ImGui::Begin("Convert to playlist", &open, wf)) {
+        ImGui::End();
+        return;
+    }
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        ui->dlg_convert = false;
     ui_settle_centred();
+    if (!open)
+        ui->dlg_convert = false;
+
+    ImGui::PushFont(ui->font_bold, 0.0f);
+    ImGui::TextUnformatted("Convert to playlist");
+    ImGui::PopFont();
+    ImGui::Spacing();
     ImGui::TextUnformatted("Name the new playlist:");
     ImGui::SetNextItemWidth(PX(420));
     if (ImGui::IsWindowAppearing())
-        ImGui::SetKeyboardFocusHere();
+        ImGui::SetKeyboardFocusHere(-1);
     bool enter = ImGui::InputText("##plname", ui->hist_playlist_buf, sizeof(ui->hist_playlist_buf),
                                   ImGuiInputTextFlags_EnterReturnsTrue);
     bool ok = ui->hist_playlist_buf[0] != '\0';
@@ -386,13 +403,13 @@ static void convert_history(UiState *ui)
             free(entries);
             cb_app_rebuild_rows(app);
         }
-        ImGui::CloseCurrentPopup();
+        ui->dlg_convert = false;
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(PX(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
-        ImGui::CloseCurrentPopup();
-    ImGui::EndPopup();
+    if (ImGui::Button("Cancel", ImVec2(PX(110), 0)))
+        ui->dlg_convert = false;
+    ImGui::End();
 }
 
 /* -------------------------------------------------- Save a playlist / history */
@@ -431,6 +448,20 @@ void ui_open_save_playlist(UiState *ui, CBPlaylist *p)
     ui->save_session.clear();
     snprintf(ui->save_title, sizeof(ui->save_title), "Save playlist as m3u8");
     ui->save_path = save_home_path(safe) + ".m3u8";
+}
+
+void ui_open_save_playlist_text(UiState *ui, CBPlaylist *p)
+{
+    if (!ui || !p)
+        return;
+    char safe[512];
+    save_safe_name(safe, sizeof(safe), p->name);
+    ui->dlg_save = true;
+    ui->save_kind = 2;
+    ui->save_playlist = p;
+    ui->save_session.clear();
+    snprintf(ui->save_title, sizeof(ui->save_title), "Save playlist as text");
+    ui->save_path = save_home_path(safe) + ".txt";
 }
 
 void ui_open_save_history(UiState *ui, const std::string &session)
@@ -485,17 +516,18 @@ static void save_dialog(UiState *ui)
     ImGui::Spacing();
 
     bool playlist_ok = false;
-    if (ui->save_kind == 0)
+    if (ui->save_kind == 0 || ui->save_kind == 2)
         playlist_ok = ui->save_playlist != nullptr &&
                       playlist_in(app->lib.root_folder, ui->save_playlist);
 
     char summary[256];
-    if (ui->save_kind == 0) {
+    if (ui->save_kind == 0 || ui->save_kind == 2) {
         if (playlist_ok)
             snprintf(summary, sizeof(summary),
-                     "Playlist \"%s\" — %d track%s → an m3u8 (the tracks in order)",
+                     "Playlist \"%s\" — %d track%s → %s (the tracks in order)",
                      ui->save_playlist->name, ui->save_playlist->nb,
-                     ui->save_playlist->nb == 1 ? "" : "s");
+                     ui->save_playlist->nb == 1 ? "" : "s",
+                     ui->save_kind == 0 ? "an m3u8" : "a plain-text file");
         else
             snprintf(summary, sizeof(summary), "The playlist is gone — nothing to save.");
     } else if (ui->save_session.empty())
@@ -517,7 +549,8 @@ static void save_dialog(UiState *ui)
     if (ImGui::IsWindowAppearing())
         ImGui::SetKeyboardFocusHere(-1);
 
-    bool can_save = (ui->save_kind == 0 ? playlist_ok : true) && !ui->save_path.empty();
+    bool can_save = (ui->save_kind == 0 || ui->save_kind == 2 ? playlist_ok : true) &&
+                    !ui->save_path.empty();
     ImGui::BeginDisabled(!can_save);
     if (ImGui::Button("Save", ImVec2(PX(110), 0))) {
         const std::string path = ui->save_path;
@@ -525,6 +558,9 @@ static void save_dialog(UiState *ui)
         const char *what;
         if (ui->save_kind == 0) {
             ret = cb_library_playlist_export_m3u(&app->lib, ui->save_playlist, path.c_str());
+            what = "playlist";
+        } else if (ui->save_kind == 2) {
+            ret = cb_library_playlist_export_text(&app->lib, ui->save_playlist, path.c_str());
             what = "playlist";
         } else {
             ret = cb_library_history_export_text(&app->lib, path.c_str(),

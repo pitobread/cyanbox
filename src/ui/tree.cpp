@@ -304,6 +304,8 @@ static void node_menu(UiState *ui, CBPlaylistFolder *parent, CBPlaylistFolder *f
         }
         if (pl && ImGui::MenuItem("Save as m3u8..."))
             ui_open_save_playlist(ui, pl);
+        if (pl && ImGui::MenuItem("Save as text..."))
+            ui_open_save_playlist_text(ui, pl);
     }
 }
 
