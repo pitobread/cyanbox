@@ -1681,7 +1681,7 @@ static void sync_dialog(UiState *ui)
                 } else {
                     int linked = 0;
                     for (int k = 0; k < pl->nb; k++)
-                        if (cb_library_find_id(&app->lib, pl->track_ids[k]))
+                        if (cb_library_find_stick(&app->lib, &s, pl->track_ids[k]))
                             linked++;
                     ImGui::TextUnformatted(pl->name);
                     ImGui::SameLine();
@@ -1691,8 +1691,18 @@ static void sync_dialog(UiState *ui)
                         ImGui::SameLine();
                         ImGui::PushID(i);
                         if (ImGui::SmallButton("Import")) {
+                            /* Resolve the stick's ids to the library's first: a
+                             * mirrored library re-imported under new ids still
+                             * links by basename, and the import adds by id. */
+                            std::vector<uint32_t> resolved;
+                            resolved.reserve((size_t)pl->nb);
+                            for (int k = 0; k < pl->nb; k++) {
+                                CBTrack *t = cb_library_find_stick(&app->lib, &s, pl->track_ids[k]);
+                                if (t)
+                                    resolved.push_back((uint32_t)t->id);
+                            }
                             int added = cb_library_import_playlist(&app->lib, pl->name,
-                                                                   pl->track_ids, pl->nb);
+                                                                   resolved.data(), (int)resolved.size());
                             cb_app_set_status(app, "Imported %d track%s into the playlist \"%s\"",
                                               added, added == 1 ? "" : "s", pl->name);
                             cb_app_rebuild_rows(app);
@@ -1730,7 +1740,7 @@ static void sync_dialog(UiState *ui)
                         char name[256];
                         ImGui::TextUnformatted(ui_stick_track_name(app, &s, h->track_ids[k], name, sizeof(name)));
                         ImGui::TableSetColumnIndex(2);
-                        if (cb_library_find_id(&app->lib, h->track_ids[k]))
+                        if (cb_library_find_stick(&app->lib, &s, h->track_ids[k]))
                             ImGui::TextUnformatted("yes");
                         else
                             ImGui::TextDisabled("no");

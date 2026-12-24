@@ -1041,6 +1041,28 @@ const CBStickMeta *cb_stick_meta(const CBStickState *s, uint64_t stick_id)
     return NULL;
 }
 
+/* A stick track against this library: by id first, and when the id is not
+ * in the library — a mirrored library re-imported under new ids keeps the
+ * same files — by the audio file's basename, so the stick still links. */
+CBTrack *cb_library_find_stick(const CBLibrary *lib, const CBStickState *s, uint64_t stick_id)
+{
+    CBTrack *t = cb_library_find_id(lib, stick_id);
+    if (t)
+        return t;
+    const CBStickMeta *m = cb_stick_meta(s, stick_id);
+    if (!m || !m->path)
+        return NULL;
+    const char *base = cb_path_base(m->path);
+    if (!base || !*base)
+        return NULL;
+    for (int i = 0; i < lib->nb_tracks; i++) {
+        const CBTrack *o = lib->tracks[i];
+        if (o->path && !strcmp(cb_path_base(o->path), base))
+            return (CBTrack *)o;
+    }
+    return NULL;
+}
+
 int cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out)
 {
     *out = (CBStickState) { 0 };
@@ -1255,11 +1277,13 @@ int cb_stick_read(const CBLibrary *lib, const char *mount, CBStickState *out)
     }
     for (size_t i = 0; i < rows.nb; i++) {
         StickRow *r = cb_array_at(&rows, i);
-        CBTrack *t = cb_library_find_id(lib, r->id);
+        CBTrack *t = cb_library_find_stick(lib, out, r->id);
+        bool byid = cb_library_find_id(lib, r->id) != NULL;
         /* Our own stick: the record names the ids. Otherwise the file name
-         * must be the one the plan gives the track. */
+         * must be the one the plan gives the track, or the same file is in
+         * the library under a new id (a mirrored library re-imported). */
         bool ours = t && (p->has_record ? cb_sync_record_track(&p->record, r->id) != NULL
-                                        : cb_plan_usb_name_matches(t, r->path));
+                                        : cb_plan_usb_name_matches(t, r->path) || !byid);
         if (!ours) {
             out->nb_tracks_unknown++;
             continue;
@@ -1469,7 +1493,7 @@ static int cue_items(const CBLibrary *lib, const CBStickState *s, int k, CBArray
 {
     const struct CBStickPriv *p = s->priv;
     uint64_t id = s->tracks[k].track_id;
-    const CBTrack *t = cb_library_find_id(lib, id);
+    const CBTrack *t = cb_library_find_stick(lib, s, id);
     if (!t)
         return 0;
     const CBStickCue *sc = p->cues[k].cues;
@@ -1663,7 +1687,7 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
                     (!play_at(pl, np, id, he[anon].played_at) && play_at(pl, np, id, he[m].played_at)))
                     anon = m;
             }
-            const CBTrack *t = cb_library_find_id(lib, id);
+            const CBTrack *t = cb_library_find_stick(lib, s, id);
             if (!t)
                 continue;
             /* Named the list, not added beside it (the view would show
@@ -1731,7 +1755,7 @@ static int play_items(const CBLibrary *lib, const CBStickState *s, CBArray *item
         }
         free(v);
         for (int k = done; k < h->nb; k++) {
-            const CBTrack *t = cb_library_find_id(lib, h->track_ids[k]);
+            const CBTrack *t = cb_library_find_stick(lib, s, h->track_ids[k]);
             bool known = false;
             for (int n = 0; t && n < s->nb_track_states && !known; n++)
                 known = s->tracks[n].track_id == h->track_ids[k];

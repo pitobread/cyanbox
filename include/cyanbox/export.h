@@ -312,6 +312,9 @@ void cb_stick_state_free(CBStickState *s);
 /* The display metadata of a stick track id: NULL when the stick's databases
  * have none for it. */
 const CBStickMeta *cb_stick_meta(const CBStickState *s, uint64_t stick_id);
+/* A stick track against this library: by id, else by the audio file's
+ * basename when a mirrored library was re-imported under new ids. */
+CBTrack *cb_library_find_stick(const CBLibrary *lib, const CBStickState *s, uint64_t stick_id);
 /* The non-const library: a pull by a build without the CDJ's sessions on
  * the History left its marker in the old form; the first diff since then
  * re-adds those plays to the History, once, with the list's name, before

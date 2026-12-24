@@ -989,6 +989,37 @@ static void not_a_stick(void)
     free(ms);
 }
 
+/* A mirrored library re-imported under new ids: the stick's export.pdb
+ * keeps the old ids, the library's tracks the new ones, but the files are
+ * the same, so a stick track still links to the library by its basename. */
+static void mirrored_reimport(void)
+{
+    char *libdir = at("mirror-lib");
+    char *song = at("mirror-song.wav");
+    CHECK_EQ(cb_mkdir_p(libdir), 0);
+    CBLibrary lib;
+    CHECK_EQ(cb_library_open(&lib, libdir), 0);
+    CBTrack *t = add_track(&lib, song, "Artist", -1);
+    CHECK(t);
+
+    CBStickState s = { 0 };
+    s.nb_meta = 1;
+    s.meta = calloc(1, sizeof(*s.meta));
+    s.meta[0] = (CBStickMeta) { .stick_id = t->id + 1000, .path = cb_strdup(song),
+                                .title = cb_strdup("T"), .artist = cb_strdup("A") };
+    CHECK(cb_library_find_stick(&lib, &s, t->id) == t);         /* by id */
+    CHECK(cb_library_find_stick(&lib, &s, t->id + 1000) == t);  /* by basename */
+    CHECK(cb_library_find_stick(&lib, &s, t->id + 1) == NULL);  /* neither */
+
+    free(s.meta[0].title);
+    free(s.meta[0].artist);
+    free(s.meta[0].path);
+    free(s.meta);
+    cb_library_close(&lib);
+    free(libdir);
+    free(song);
+}
+
 int main(void)
 {
     const char *base = getenv("CB_TEST_DIR");
@@ -1009,6 +1040,7 @@ int main(void)
     case_names();
     cancel_syncs();
     not_a_stick();
+    mirrored_reimport();
 
     if (!failures)
         sh("rm -rf '%s'", root);
