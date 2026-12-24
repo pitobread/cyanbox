@@ -1823,6 +1823,34 @@ static void sync_dialog(UiState *ui)
             ui->sync_applied = ret;
             if (ret < 0)
                 ui->sync_error = std::string("Could not apply: ") + strerror(-ret);
+            /* The stick's playlists and history join the library with the
+             * apply, so both show in the tree once the sync is done: the
+             * playlists import into the root (a same-named one is reused,
+             * its entries deduped by id), the history sessions are written
+             * into deck_history under their own names. */
+            for (int i = 0; i < s.nb_playlists; i++) {
+                CBStickPlaylist *pl = &s.playlists[i];
+                if (pl->is_folder)
+                    continue;
+                std::vector<uint32_t> resolved;
+                resolved.reserve((size_t)pl->nb);
+                for (int k = 0; k < pl->nb; k++) {
+                    CBTrack *t = cb_library_find_stick(&app->lib, &s, pl->track_ids[k]);
+                    if (t)
+                        resolved.push_back((uint32_t)t->id);
+                }
+                if (resolved.size())
+                    cb_library_import_playlist(&app->lib, pl->name, resolved.data(),
+                                               (int)resolved.size());
+            }
+            for (int i = 0; i < s.nb_hist; i++) {
+                CBHistList *h = &s.hist[i];
+                for (int k = 0; k < h->nb; k++) {
+                    CBTrack *t = cb_library_find_stick(&app->lib, &s, h->track_ids[k]);
+                    if (t)
+                        cb_library_history_add(&app->lib, t, cb_time_now(), 0, h->name);
+                }
+            }
             ui->sync_stage = 2;
             cb_app_rebuild_rows(app);
         }
