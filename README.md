@@ -2,26 +2,18 @@ This fork of cyanbox adds a few features for real-world DJ use on top of
 the upstream project. Everything is opt-in or purely additive, and the
 upstream defaults stay the defaults.
 
-**main** (the stable branch)
  * **Beat This batch size** (`analysis.beatthis_batch`, 1–4, default 1):
    how many tracks are analysed through the beat model at the same time.
    Lower it if you get errors on a lower-power GPU while analysing your
    library.
  * A USB button in the file browser, and large drops of files are processed
    in batches so the interface doesn't hang.
- * Cues keep their times when a grid is re-analysed; missing files are
-   re-checked when a removable volume mounts or unmounts; Space works as
-   transport while a scrub is in progress.
- * An install script for the desktop entry, icon and keyboard shortcut.
-
-**wildchild** (the loudness branch)
- * A built-in loudness conditioner for CDJ-prepped audio: it measures a
+ * A built-in **loudness conditioner** for CDJ-prepped audio: it measures a
    track with EBU R128 (integrated LUFS and the 4x true peak), de-clips
    it, adds a little warmth, brings it to a target loudness with a
    constant gain and safety-limits it, so a whole playlist sits at the
    same level. Presets: Balanced (-11 LUFS), Festival (-9 LUFS),
-   Big Boost (-7.5 LUFS).
- * Three ways to run it:
+   Big Boost (-7.5 LUFS). Three ways to run it:
    * "Measure loudness on import" in the Analysis settings: read-only;
      the LUFS and peak sit on the track's row and the file is never
      touched.
@@ -34,13 +26,19 @@ upstream defaults stay the defaults.
  * A `cyanbox-wildchild` CLI to process files that are not in the library.
  * AIFF as a stick format alongside FLAC, WAV and MP3 (the tags and the
    cue points are kept).
+ * The sync dialog shows the stick's playlists and history; the sync's
+   Apply imports them into the library — playlists into the root, history
+   sessions into the tree — and a playlist can also be imported on its
+   own.
  * The CDJ's plays and sessions pulled from a stick show in the History
-   without PRO DJ LINK.
+   without PRO DJ LINK; a session converts to a playlist, and playlists
+   and the History save as m3u8 and plain text.
+ * Cues keep their times when a grid is re-analysed; missing files are
+   re-checked when a removable volume mounts or unmounts; Space works as
+   transport while a scrub is in progress.
  * Window controls (minimise, maximise, close) on the menu bar, and a
    foldable info panel.
-
-**testing** (experimental)
-Experimental features and bug fixes; it may be broken sometimes.
+ * An install script for the desktop entry, icon and keyboard shortcut.
 
 
 [cyanbox](#cyanbox)
