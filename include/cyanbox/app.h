@@ -205,6 +205,10 @@ void cb_app_destroy(CBApp *app);
 bool cb_app_tick(CBApp *app);
 /* The interface loop (returns when the window closes). */
 int  cb_app_run(CBApp *app);
+/* The desktop entry, icon and shortcut, set up for the user running this
+ * binary (src/app.c): written into ~/.local/share and ~/Desktop when the
+ * interface starts, so the icon shows without a `meson install`. */
+void cb_app_desktop_setup(void);
 
 /* Actions the interface and the CLI share (src/app.c). */
 int  cb_app_load_deck(CBApp *app, int deck, CBTrack *t);

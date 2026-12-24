@@ -1508,6 +1508,55 @@ int main(int argc, char **argv)
 end:
     cb_app_destroy(&app);
     CHECK(!app.priv, "destroy left state");
+
+    /* The desktop integration, set up for the user running the binary: the
+     * entry, the icon and the shortcut land in the home, and the entry's
+     * Exec is this binary's own path (meson's workdir is the source root,
+     * so data/ is found through the current-directory fallback). */
+    {
+        const char *saved_home = getenv("HOME");
+        char *home = cb_path_join(dir, "home");
+        char *desktop = cb_path_join(home, "Desktop");
+        char *apps = cb_path_join(home, ".local/share/applications");
+        char *icon = cb_path_join(home, ".local/share/icons/hicolor/256x256/apps/cyanbox.png");
+        char *entry = cb_path_join(apps, "cyanbox.desktop");
+        char *shortcut = cb_path_join(desktop, "cyanbox.desktop");
+        if (home && desktop && apps && icon && entry && shortcut && cb_mkdir_p(desktop) == 0) {
+            setenv("HOME", home, 1);
+            cb_app_desktop_setup();
+            CHECK(cb_file_exists(entry), "the desktop entry was not written");
+            CHECK(cb_file_exists(icon), "the icon was not written");
+            CHECK(cb_file_exists(shortcut), "the desktop shortcut was not written");
+            uint8_t *body = NULL;
+            size_t n = 0;
+            if (cb_file_read(entry, &body, &n) == 0 && body) {
+                char *text = (char *)body;
+                CHECK(strstr(text, "Exec=") != NULL, "the entry has no Exec");
+                CHECK(strstr(text, "Icon=cyanbox") != NULL, "the entry names no icon");
+                char exe[4096];
+                ssize_t en = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+                if (en > 0) {
+                    exe[en] = '\0';
+                    char want[4120];
+                    snprintf(want, sizeof(want), "Exec=%s", exe);
+                    CHECK(strstr(text, want) != NULL,
+                          "the entry's Exec is not this binary, wanted %s", want);
+                }
+                free(body);
+            }
+            if (saved_home)
+                setenv("HOME", saved_home, 1);
+            else
+                unsetenv("HOME");
+        }
+        free(home);
+        free(desktop);
+        free(apps);
+        free(icon);
+        free(entry);
+        free(shortcut);
+    }
+
     remove_tree(dir);
     free(a_on_stick);
     free(music);

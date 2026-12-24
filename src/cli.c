@@ -2574,6 +2574,8 @@ static int run_interface(Cli *cli)
         free(root);
         return fail("cannot start the interface: %s", strerror(-ret));
     }
+    /* The desktop entry, icon and shortcut, for whoever runs this. */
+    cb_app_desktop_setup();
     /* The deck on the session bus; without one it runs on as it is. Not
      * with --pro-link: the deck is a mixer's cue there, not the desktop's
      * player, and no media key or desktop control reaches it. */

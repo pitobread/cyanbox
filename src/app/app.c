@@ -1728,6 +1728,179 @@ static int find_model(const char *named, const char *name, char **path)
     return *path ? 0 : CB_ERROR(ENOENT);
 }
 
+/* A file in the source tree's data/ under `dir`, when it is there. */
+static char *data_in(const char *dir, const char *name)
+{
+    char *data = cb_path_join(dir, "data");
+    char *p = data ? cb_path_join(data, name) : NULL;
+    free(data);
+    if (p && cb_file_exists(p))
+        return p;
+    free(p);
+    return NULL;
+}
+
+/* True when the file at `path` holds exactly these bytes. */
+static bool file_matches(const char *path, const void *data, size_t size)
+{
+    uint8_t *have = NULL;
+    size_t n = 0;
+    if (cb_file_read(path, &have, &n) < 0)
+        return false;
+    bool same = n == size && memcmp(have, data, size) == 0;
+    free(have);
+    return same;
+}
+
+/* `arg` as one single-quoted shell word. Allocating; NULL on ENOMEM. */
+static char *shq(const char *arg)
+{
+    size_t n = strlen(arg);
+    char *out = malloc(4 * n + 3);
+    if (!out)
+        return NULL;
+    char *p = out;
+    *p++ = '\'';
+    for (size_t i = 0; i < n; i++) {
+        if (arg[i] == '\'') {
+            *p++ = '\'';
+            *p++ = '\\';
+            *p++ = '\'';
+            *p++ = '\'';
+        } else {
+            *p++ = arg[i];
+        }
+    }
+    *p++ = '\'';
+    *p = '\0';
+    return out;
+}
+
+/* Run `fmt` with `arg` quoted into it; the result and any output are
+ * dropped. Best-effort: a missing tool or a failed run is not an error. */
+static void run_quiet(const char *fmt, const char *arg)
+{
+    char *q = shq(arg);
+    if (!q)
+        return;
+    char *cmd = cb_asprintf(fmt, q);
+    free(q);
+    if (cmd) {
+        int rc = system(cmd);
+        (void)rc;
+        free(cmd);
+    }
+}
+
+/* The desktop entry, the icon and the desktop shortcut, set up for the
+ * user running this binary: written into ~/.local/share and ~/Desktop so
+ * the icon shows in the application menu and, when there is a Desktop, as
+ * a shortcut, without a `meson install`. The entry's Exec is this binary's
+ * own path, so it launches whether run from a build directory or installed.
+ * Idempotent - a file is rewritten only when missing or stale - and
+ * fail-safe: nothing here can fail the interface. */
+void cb_app_desktop_setup(void)
+{
+    char exe[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n <= 0)
+        return;
+    exe[n] = '\0';
+
+    /* The binary's own path, for the entry's Exec: the walk below strips
+     * `exe` down to a directory to find data/, so keep the original. */
+    char exe_orig[PATH_MAX];
+    snprintf(exe_orig, sizeof(exe_orig), "%s", exe);
+
+    char *desktop_src = NULL, *icon_src = NULL;
+    char *applications = NULL, *icons = NULL;
+    char *entry_path = NULL, *icon_path = NULL;
+    char *entry = NULL, *desktop_dir = NULL, *shortcut = NULL;
+    uint8_t *icon_bytes = NULL;
+    size_t icon_size = 0;
+
+    /* The source tree's data/ files: beside the program's parent (a build
+     * directory's parent is the source tree), then the current directory. */
+    for (int up = 0; up < 2 && !(desktop_src && icon_src); up++) {
+        char *slash = strrchr(exe, '/');
+        if (!slash)
+            break;
+        *slash = '\0';
+        const char *dir = exe[0] ? exe : "/";
+        if (!desktop_src)
+            desktop_src = data_in(dir, "cyanbox.desktop");
+        if (!icon_src)
+            icon_src = data_in(dir, "cyanbox.png");
+    }
+    if (!desktop_src)
+        desktop_src = data_in(".", "cyanbox.desktop");
+    if (!icon_src)
+        icon_src = data_in(".", "cyanbox.png");
+    if (!desktop_src || !icon_src)
+        goto out;
+
+    const char *home = getenv("HOME");
+    if (!home || !home[0])
+        goto out;
+
+    applications = cb_asprintf("%s/.local/share/applications", home);
+    icons = cb_asprintf("%s/.local/share/icons/hicolor/256x256/apps", home);
+    entry_path = applications ? cb_path_join(applications, "cyanbox.desktop") : NULL;
+    icon_path = icons ? cb_path_join(icons, "cyanbox.png") : NULL;
+
+    entry = cb_asprintf(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=cyanbox\n"
+        "Comment=DJ library manager for Pioneer/AlphaTheta CDJs and XDJs\n"
+        "Exec=%s\n"
+        "Icon=cyanbox\n"
+        "Terminal=false\n"
+        "Categories=AudioVideo;Audio;Music;\n"
+        "StartupWMClass=cyanbox\n",
+        exe_orig);
+
+    bool have_icon = cb_file_read(icon_src, &icon_bytes, &icon_size) == 0;
+
+    if (applications)
+        cb_mkdir_p(applications);
+    if (icons)
+        cb_mkdir_p(icons);
+
+    if (entry && entry_path &&
+        (!cb_file_exists(entry_path) || !file_matches(entry_path, entry, strlen(entry))))
+        cb_file_write_atomic(entry_path, entry, strlen(entry));
+
+    if (have_icon && icon_path &&
+        (!cb_file_exists(icon_path) || !file_matches(icon_path, icon_bytes, icon_size)))
+        cb_file_write_atomic(icon_path, icon_bytes, icon_size);
+
+    desktop_dir = cb_asprintf("%s/Desktop", home);
+    if (desktop_dir && cb_dir_exists(desktop_dir) && entry) {
+        shortcut = cb_path_join(desktop_dir, "cyanbox.desktop");
+        if (shortcut) {
+            if (!cb_file_exists(shortcut) || !file_matches(shortcut, entry, strlen(entry)))
+                cb_file_write_atomic(shortcut, entry, strlen(entry));
+            run_quiet("gio set %s metadata::trusted true 2>/dev/null", shortcut);
+        }
+    }
+
+    if (applications)
+        run_quiet("update-desktop-database %s 2>/dev/null", applications);
+
+out:
+    free(desktop_src);
+    free(icon_src);
+    free(applications);
+    free(icons);
+    free(entry_path);
+    free(icon_path);
+    free(entry);
+    free(desktop_dir);
+    free(shortcut);
+    free(icon_bytes);
+}
+
 int cb_app_ml_model(const CBApp *app, char **path)
 {
     const char *named = app->lib.cfg.ml_model;
