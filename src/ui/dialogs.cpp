@@ -410,7 +410,12 @@ static void save_dialog(UiState *ui)
         ImGui::End();
         return;
     }
-    ui_escape_closes(&open);
+    // Esc closes the dialog even while the path field has the keyboard,
+    // as it does here by default: the field has no Esc of its own, unlike
+    // the finders' (ui_escape_closes would never fire then).
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        ui->dlg_save = false;
     ui_settle_centred();
     if (!open)
         ui->dlg_save = false;
@@ -445,7 +450,13 @@ static void save_dialog(UiState *ui)
 
     ImGui::SetNextItemWidth(PX(500));
     ui_input_string("##save_path", "Destination (e.g. ~/My Mix.m3u8)", &ui->save_path);
-    ImGui::SetKeyboardFocusHere(-1);
+    // Focus the field once, while the window appears: a request per frame
+    // would clear the ActiveId of any button clicked in the meantime, and
+    // the Save/Cancel/X's presses would die before their release. The
+    // pre-filled path comes fully selected (the focus is a nav activate),
+    // so typing without a click replaces it, as in a file dialog's name.
+    if (ImGui::IsWindowAppearing())
+        ImGui::SetKeyboardFocusHere(-1);
 
     bool can_save = (ui->save_kind == 0 ? playlist_ok : true) && !ui->save_path.empty();
     ImGui::BeginDisabled(!can_save);
@@ -469,8 +480,11 @@ static void save_dialog(UiState *ui)
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(PX(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
-        open = false;
+    // Cancel sets the dialog's state directly, as Save does: the local
+    // open is a fresh true each frame, and Begin never reads p_open
+    // back, so an open = false here would never close the window.
+    if (ImGui::Button("Cancel", ImVec2(PX(110), 0)))
+        ui->dlg_save = false;
     ImGui::End();
 }
 
