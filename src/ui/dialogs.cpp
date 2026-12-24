@@ -336,6 +336,65 @@ static void relocate(UiState *ui)
     ImGui::EndPopup();
 }
 
+void ui_open_convert_history(UiState *ui, const std::string &session)
+{
+    ui->hist_playlist_session = session;
+    snprintf(ui->hist_playlist_buf, sizeof(ui->hist_playlist_buf), "%s", session.c_str());
+    ui->want_hist_playlist = true;
+}
+
+static void convert_history(UiState *ui)
+{
+    CBApp *app = ui->app;
+    if (ui->want_hist_playlist) {
+        ImGui::OpenPopup("Convert to playlist");
+        ui->want_hist_playlist = false;
+    }
+    ui_centre_next(ui, 460, 0);
+    if (!ImGui::BeginPopupModal("Convert to playlist", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    ui_settle_centred();
+    ImGui::TextUnformatted("Name the new playlist:");
+    ImGui::SetNextItemWidth(PX(420));
+    if (ImGui::IsWindowAppearing())
+        ImGui::SetKeyboardFocusHere();
+    bool enter = ImGui::InputText("##plname", ui->hist_playlist_buf, sizeof(ui->hist_playlist_buf),
+                                  ImGuiInputTextFlags_EnterReturnsTrue);
+    bool ok = ui->hist_playlist_buf[0] != '\0';
+    ImGui::BeginDisabled(!ok);
+    if (ImGui::Button("Convert", ImVec2(PX(110), 0)) || (enter && ok)) {
+        // The session's plays in the order played, as the playlist's tracks.
+        CBHistoryEntry *entries = nullptr;
+        int nb = 0;
+        int ret = cb_library_history(&app->lib, &entries, &nb);
+        if (ret < 0) {
+            cb_app_set_status(app, "Could not read the history: %s", strerror(-ret));
+        } else {
+            std::vector<uint32_t> ids;
+            for (int i = 0; i < nb; i++)
+                if (!strcmp(entries[i].session, ui->hist_playlist_session.c_str()))
+                    ids.push_back((uint32_t)entries[i].track_id);
+            int added = cb_library_import_playlist(&app->lib, ui->hist_playlist_buf, ids.data(),
+                                                   (int)ids.size());
+            if (added < 0)
+                cb_app_set_status(app, "Could not create the playlist: %s", strerror(-added));
+            else
+                cb_app_set_status(app, "Converted %s to a playlist (%d tracks)",
+                                  ui->hist_playlist_session.c_str(), added);
+            for (int i = 0; i < nb; i++)
+                free(entries[i].session);
+            free(entries);
+            cb_app_rebuild_rows(app);
+        }
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(PX(110), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 /* -------------------------------------------------- Save a playlist / history */
 
 // A filesystem-safe filename from `name` (the path-breaking chars to '-').
@@ -2337,6 +2396,7 @@ void ui_dialogs(UiState *ui)
 {
     confirm_remove(ui);
     relocate(ui);
+    convert_history(ui);
     save_dialog(ui);
     analysis_settings(ui);
     settings_dialog(ui);

@@ -264,6 +264,10 @@ int      cb_library_history_remove_entry(CBLibrary *lib, int64_t id);
  * off, only while the row's is still "" (a pull by a build before the
  * sessions): 1 renamed, 0 already named or none. */
 int      cb_library_history_set_session(CBLibrary *lib, int64_t id, const char *session);
+
+/* Drop every history row: the tree's History goes blank, the stick's
+ * sessions are not carried across a restart or an unplug. */
+int      cb_library_history_clear(CBLibrary *lib);
 /* Moves a track to a new path (the file was moved by the user). */
 int      cb_library_relocate(CBLibrary *lib, CBTrack *t, const char *new_abs_path);
 /* The tracks changed since the last call (`*ids`, the caller's to free;

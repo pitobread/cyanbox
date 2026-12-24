@@ -4066,6 +4066,10 @@ int cb_app_create(CBApp *app, const char *library_root, const CBPlayerOptions *p
         goto fail;
     }
     priv->lib_open = true;
+    /* The History is the stick's, not the library's: it is blank on a fresh
+     * launch and never carried across a restart, so a re-imported or
+     * re-mounted stick cannot leave stale sessions behind. */
+    cb_library_history_clear(&app->lib);
     /* My Settings that are not valid go, as the rest of what is not
      * (cb_library_open's cleaning). */
     cb_settings_clean(&app->lib);

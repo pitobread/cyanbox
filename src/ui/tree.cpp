@@ -945,6 +945,8 @@ static void tree_nodes(UiState *ui)
                                                  ImGuiPopupFlags_MouseButtonRight)) {
                     if (ImGui::MenuItem("Save as text..."))
                         ui_open_save_history(ui, name);
+                    if (ImGui::MenuItem("Convert to playlist..."))
+                        ui_open_convert_history(ui, name);
                     ImGui::EndPopup();
                 }
                 ImGui::PopID();

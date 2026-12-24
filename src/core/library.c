@@ -1821,6 +1821,16 @@ int cb_library_history_remove_entry(CBLibrary *lib, int64_t id)
     return 1;
 }
 
+int cb_library_history_clear(CBLibrary *lib)
+{
+    sqlite3_stmt *st = cb_db_prepare(lib->db, "DELETE FROM deck_history");
+    if (!st)
+        return CB_ERROR(EIO);
+    int ret = cb_db_done(lib->db, st, "the history");
+    sqlite3_finalize(st);
+    return ret;
+}
+
 int cb_library_history_set_session(CBLibrary *lib, int64_t id, const char *session)
 {
     sqlite3_stmt *st = cb_db_stmt(lib->db, CB_STMT_HISTORY_SESSION);

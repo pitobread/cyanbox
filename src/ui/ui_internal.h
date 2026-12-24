@@ -384,6 +384,12 @@ struct UiState {
     uint64_t  relocate_id;
     char      relocate_buf[1024];
 
+    // Convert a History session to a playlist: the dialog open, the session's
+    // name, and the playlist name as typed (pre-filled with the session's).
+    bool        want_hist_playlist;
+    std::string hist_playlist_session;
+    char        hist_playlist_buf[128];
+
     // Dialogs.
     bool      dlg_analysis, dlg_export, dlg_keys, dlg_about, dlg_add, dlg_inspect, dlg_sync;
     bool      dlg_settings, dlg_link;
@@ -604,6 +610,7 @@ void ui_dialogs(UiState *ui);
 void ui_open_add(UiState *ui);
 void ui_open_export(UiState *ui);
 void ui_open_save_playlist(UiState *ui, CBPlaylist *p);
+void ui_open_convert_history(UiState *ui, const std::string &session);
 void ui_open_save_history(UiState *ui, const std::string &session);
 void ui_open_inspect(UiState *ui);
 void ui_open_sync(UiState *ui);
