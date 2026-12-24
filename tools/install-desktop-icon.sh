@@ -10,7 +10,10 @@ TARGET_HOME="$(getent passwd "$TARGET_USER" 2>/dev/null | cut -d: -f6)"
 [ -z "$TARGET_HOME" ] && TARGET_HOME="${HOME:-}"
 if [ -n "$TARGET_HOME" ] && [ -d "$TARGET_HOME/Desktop" ] && [ -f "$SRC" ]; then
   install -m 0755 "$SRC" "$TARGET_HOME/Desktop/cyanbox.desktop"
-  if command -v gio >/dev/null 2>&1 && [ -z "${SUDO_USER:-}" ]; then
+  # Mark it trusted so the desktop shows the icon, not the orange "!" badge:
+  # this runs under sudo too (a root install still owns the user's Desktop),
+  # and gio set writes the xattr on the file itself, so it works either way.
+  if command -v gio >/dev/null 2>&1; then
     gio set "$TARGET_HOME/Desktop/cyanbox.desktop" metadata::trusted true 2>/dev/null || true
   fi
 fi
