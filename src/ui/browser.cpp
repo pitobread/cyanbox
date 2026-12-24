@@ -464,6 +464,11 @@ static void track_menu(UiState *ui)
                 cb_app_set_status(app, "Added %d track%s to the Tag List", added,
                                   added == 1 ? "" : "s");
         }
+        {
+            ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            ui->tag_list_item = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+            ui->tag_list_frame = ui->frame_no;
+        }
         if (app->current_tag_list && ImGui::MenuItem("Remove from Tag List")) {
             for (uint64_t id : menu_tracks(ui, t))
                 cb_link_tag_list_remove(tags, (uint32_t)id);
@@ -479,6 +484,11 @@ static void track_menu(UiState *ui)
                 added += s && cb_library_history_add(&app->lib, s, (int64_t)time(nullptr), 0, NULL) >= 0;
             }
             cb_app_set_status(app, "Added %d track%s to the History", added, added == 1 ? "" : "s");
+        }
+        {
+            ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            ui->add_history_item = ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+            ui->add_history_frame = ui->frame_no;
         }
         // The plays that show selected, not every play of their tracks.
         bool remove = app->current_history && ImGui::MenuItem("Remove from History");

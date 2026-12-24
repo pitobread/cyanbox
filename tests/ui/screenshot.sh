@@ -366,11 +366,20 @@ variant settings-follow "" "track $ID .*overview centred previews centred key $c
         # The TAG LIST (--pro-link only): Add to Tag List in the track
         # menu of the second row (the first, missing, has Relocate too),
         # then a click on the tree's Tag List shows it, that one track in it.
-        variant tag-list "60:rclick:600:611,70:click:650:794,80:click:60:640" \
+        # The click's the item's where the menu last drew it, as Remove
+        # from History's below: the menu's grown since the coordinates'
+        # been written, and a further item's growth would move the row's.
+        variant tag-list-menu "60:rclick:600:611" 'add to tag list at [0-9]+ [0-9]+$'
+        item=$(sed -n 's/.*add to tag list at \([0-9]*\) \([0-9]*\).*/\1:\2/p' \
+              "$OUT/variant-tag-list-menu.png.log" | tail -n 1)
+        variant tag-list "60:rclick:600:611,70:click:$item,80:click:60:640" \
             'view "Tag List" rows 1'
         # The History (--pro-link only), kept in the library: Add to History
         # in the same menu, then a click on the tree's History shows it.
-        variant history "60:rclick:600:611,70:click:650:813,80:click:60:667" \
+        variant history-menu "60:rclick:600:611" 'add to history at [0-9]+ [0-9]+$'
+        item=$(sed -n 's/.*add to history at \([0-9]*\) \([0-9]*\).*/\1:\2/p' \
+              "$OUT/variant-history-menu.png.log" | tail -n 1)
+        variant history "60:rclick:600:611,70:click:$item,80:click:60:667" \
             'view "History" rows 1'
         # Its sets: three tracks played 3 hours ago, 2 minutes apart, the
         # one just added among them, and one an hour ago: every play a row,

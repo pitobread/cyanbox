@@ -1548,6 +1548,12 @@ static void log_test_state(UiState *ui)
     if (ui->remove_history_frame && ui->frame_no - ui->remove_history_frame <= 2)
         cb_info("ui test: remove from history at %.0f %.0f", ui->remove_history_item.x / ui->s,
                 ui->remove_history_item.y / ui->s);
+    if (ui->tag_list_frame && ui->frame_no - ui->tag_list_frame <= 2)
+        cb_info("ui test: add to tag list at %.0f %.0f", ui->tag_list_item.x / ui->s,
+                ui->tag_list_item.y / ui->s);
+    if (ui->add_history_frame && ui->frame_no - ui->add_history_frame <= 2)
+        cb_info("ui test: add to history at %.0f %.0f", ui->add_history_item.x / ui->s,
+                ui->add_history_item.y / ui->s);
     if (ui->link_decks_drawn)
         cb_info("ui test: link decks %d numbers %s", ui->link_decks_drawn,
                 ui->link_decks_order.c_str());

@@ -352,6 +352,10 @@ struct UiState {
     int       rows_selected_drawn;    // the table's rows drawn selected (the test hooks' log)
     ImVec2    remove_history_item;    // where the track menu's Remove from History was drawn
     int       remove_history_frame;
+    ImVec2    tag_list_item;          // where its Add to Tag List was drawn, and the frame
+    int       tag_list_frame;
+    ImVec2    add_history_item;       // and its Add to History (the test hooks' log)
+    int       add_history_frame;
     int       history_breaks_drawn;   // the History's separators the table last drew,
     std::string history_break_text;   // and the first one's words (the test hooks' log)
     ImVec2    link_menu_bar;          // where the menu bar's Link was drawn (its centre)
