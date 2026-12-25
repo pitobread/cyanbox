@@ -1084,7 +1084,12 @@ static int build_databases(Ctx *c, const CBPlan *plan)
     const CBConfig *cfg = &c->lib->cfg;
     int ret = 0;
     if (cfg->export_pdb || !cfg->export_onelibrary) {
-        if ((ret = cb_pdb_build(plan, &c->pdb, &c->pdb_size)) < 0) {
+        /* Carry the player's history over: the rebuild drops export.pdb's
+         * 0x0B/0x0C tables otherwise, taking the CDJ's sessions with it. */
+        uint8_t *keep = NULL;
+        size_t keep_size = 0;
+        cb_stick_read_file(c->root, "/PIONEER/rekordbox/export.pdb", &keep, &keep_size);
+        if ((ret = cb_pdb_build_keeping(plan, keep, keep_size, &c->pdb, &c->pdb_size)) < 0) {
             reportf(c, "check", "export.pdb cannot be built: %s", strerror(-ret));
             report_long_names(c, "artist", plan->artists, plan->nb_artists);
             report_long_names(c, "album", plan->albums, plan->nb_albums);
@@ -1099,8 +1104,10 @@ static int build_databases(Ctx *c, const CBPlan *plan)
                 CBPlanName n = { plan->tags[i].id, plan->tags[i].name, 0 };
                 report_long_names(c, "My Tag", &n, 1);
             }
+            free(keep);
             return ret;
         }
+        free(keep);
         bool tags = false;
         for (int i = 0; i < plan->nb_tags; i++)
             tags |= !plan->tags[i].is_category;

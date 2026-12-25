@@ -118,6 +118,10 @@ char *cb_plan_usb_path(const CBTrack *t, const char *source, const char *const *
 /* -------------------------------------------------------------------- pdb */
 
 int  cb_pdb_build(const CBPlan *plan, uint8_t **out, size_t *size);        /* export.pdb */
+/* Same, but carries the player's history tables (0x0B/0x0C) over from an
+ * existing export.pdb (`keep`) so a rebuild keeps the CDJ's sessions. */
+int  cb_pdb_build_keeping(const CBPlan *plan, const uint8_t *keep, size_t keep_size,
+                          uint8_t **out, size_t *size);
 int  cb_pdb_ext_build(const CBPlan *plan, uint8_t **out, size_t *size);    /* exportExt.pdb */
 /* Too much text for a page? Returns the number of bytes over, 0 when fine. */
 int  cb_pdb_track_row_overflow(const CBPlanTrack *t, const CBPlan *plan);

@@ -4386,6 +4386,12 @@ void cb_app_destroy(CBApp *app)
     if (priv->lib_open)
         flush_saves(app);
 
+    /* The History is the stick's, not the library's: it goes on shutdown so
+     * it never carries from one instance to the next (the fresh launch
+     * blanks it again). The stick's own history files are untouched. */
+    if (priv->lib_open)
+        cb_library_history_clear(&app->lib);
+
     /* The player before the library: the deck controls point at tracks. */
     if (app->player)
         cb_player_destroy(app->player);

@@ -803,7 +803,49 @@ fail:
 
 /* ------------------------------------------------------------ the files */
 
-int cb_pdb_build(const CBPlan *plan, uint8_t **out, size_t *size)
+static const CBPdbTableDir *table_of(const CBPdbHeader *h, uint32_t type);
+
+/* Copies the player's history tables (0x0B history_playlists, 0x0C
+ * history_entries) out of an existing export.pdb into the tables being
+ * built, so a rebuild keeps the sessions the CDJ recorded instead of
+ * dropping them. */
+static int pdb_keep_history(const uint8_t *b, size_t size, Table *tables)
+{
+    CBPdbHeader h;
+    int ret = cb_pdb_read_header(b, size, &h);
+    if (ret < 0)
+        return ret;
+    for (uint32_t type = CB_PDB_HISTORY_PLAYLISTS; type <= CB_PDB_HISTORY_ENTRIES; type++) {
+        const CBPdbTableDir *td = table_of(&h, type);
+        if (!td)
+            continue;
+        CBPdbRow *rows = NULL;
+        int nb = 0;
+        if ((ret = cb_pdb_table_rows(b, size, td, &rows, &nb)) < 0)
+            return ret;
+        for (int i = 0; i < nb; i++) {
+            size_t len = rows[i].end - rows[i].pos;
+            CBBuf row = { 0 };
+            row.data = malloc(len ? len : 1);
+            if (!row.data) {
+                free(rows);
+                return CB_ERROR(ENOMEM);
+            }
+            memcpy(row.data, b + rows[i].pos, len);
+            row.len = row.cap = len;
+            ret = add_row(&tables[type], &row, 0, false);
+            if (ret < 0) {
+                free(rows);
+                return ret;
+            }
+        }
+        free(rows);
+    }
+    return 0;
+}
+
+static int pdb_build(const CBPlan *plan, const uint8_t *keep, size_t keep_size,
+                     uint8_t **out, size_t *size)
 {
     Table tables[CB_PDB_NUM_TABLES] = { 0 };
     int ret = 0;
@@ -868,6 +910,8 @@ int cb_pdb_build(const CBPlan *plan, uint8_t **out, size_t *size)
     if ((ret = history_row(&tables[CB_PDB_HISTORY], (uint32_t)plan->nb_tracks, plan->date, label,
                            plan->background_color)) < 0)
         goto fail;
+    if (keep && keep_size && (ret = pdb_keep_history(keep, keep_size, tables)) < 0)
+        goto fail;
 
     uint32_t single = 1u << CB_PDB_COLORS | 1u << CB_PDB_COLUMNS | 1u << CB_PDB_MENU | 1u << CB_PDB_SORT;
     ret = assemble(tables, CB_PDB_NUM_TABLES, single, 1, out, size);
@@ -875,6 +919,17 @@ int cb_pdb_build(const CBPlan *plan, uint8_t **out, size_t *size)
 fail:
     tables_free(tables, CB_PDB_NUM_TABLES);
     return ret;
+}
+
+int cb_pdb_build(const CBPlan *plan, uint8_t **out, size_t *size)
+{
+    return pdb_build(plan, NULL, 0, out, size);
+}
+
+int cb_pdb_build_keeping(const CBPlan *plan, const uint8_t *keep, size_t keep_size,
+                         uint8_t **out, size_t *size)
+{
+    return pdb_build(plan, keep, keep_size, out, size);
 }
 
 /* exportExt.pdb tag rows (docs/pdb.md 3): categories (My Tag columns) and
