@@ -1588,44 +1588,9 @@ static void sync_take(UiState *ui)
     if (r->stick) {
         ui->sync_state = *r->stick;
         ui->sync_state_valid = true;
-        /* The stick's history shows in the tree as soon as it is read: each
-         * session's plays go into deck_history under the session's name, a
-         * track the library lacks kept as a greyed row under the stick's own
-         * name. A play already there (same session and track) is not added
-         * twice, so re-reading the stick is harmless. */
-        CBHistoryEntry *have = nullptr;
-        int nb_have = 0;
-        cb_library_history(&app->lib, &have, &nb_have);
-        for (int i = 0; i < ui->sync_state.nb_hist; i++) {
-            CBHistList *h = &ui->sync_state.hist[i];
-            for (int k = 0; k < h->nb; k++) {
-                bool seen = false;
-                for (int m = 0; m < nb_have; m++)
-                    if (have[m].track_id == h->track_ids[k] && !strcmp(have[m].session, h->name))
-                        seen = true;
-                if (seen)
-                    continue;
-                const CBTrack *t = cb_library_find_stick(&app->lib, &ui->sync_state, h->track_ids[k]);
-                if (t)
-                    cb_library_history_add(&app->lib, t, cb_time_now(), 0, h->name);
-                else {
-                    const CBStickMeta *m = cb_stick_meta(&ui->sync_state, h->track_ids[k]);
-                    char label[512];
-                    if (m && m->title[0])
-                        snprintf(label, sizeof(label), "%s%s%s", m->title,
-                                 m->artist[0] ? " - " : "", m->artist);
-                    else
-                        snprintf(label, sizeof(label), "track %u", h->track_ids[k]);
-                    cb_library_history_add_stick(&app->lib, h->track_ids[k], cb_time_now(), 0,
-                                                 h->name, label);
-                }
-            }
-        }
-        for (int m = 0; m < nb_have; m++) {
-            free(have[m].session);
-            free(have[m].label);
-        }
-        free(have);
+        /* The History is not loaded here: the read only shows it in the
+         * dialog. Apply loads it (cb_stick_import_history), so a read never
+         * pre-loads it and an apply never doubles it. */
         free(r->stick);
         r->stick = nullptr;
     }
@@ -1926,31 +1891,10 @@ static void sync_dialog(UiState *ui)
                     cb_library_import_playlist(&app->lib, pl->name, resolved.data(),
                                                (int)resolved.size());
             }
-            /* The read already put each session's plays into deck_history;
-             * the apply must not add them twice, so a play already there
-             * (same track, same session) is skipped. */
-            CBHistoryEntry *have = nullptr;
-            int nb_have = 0;
-            cb_library_history(&app->lib, &have, &nb_have);
-            for (int i = 0; i < s.nb_hist; i++) {
-                CBHistList *h = &s.hist[i];
-                for (int k = 0; k < h->nb; k++) {
-                    bool seen = false;
-                    for (int m = 0; m < nb_have; m++)
-                        if (have[m].track_id == h->track_ids[k] && !strcmp(have[m].session, h->name))
-                            seen = true;
-                    if (seen)
-                        continue;
-                    CBTrack *t = cb_library_find_stick(&app->lib, &s, h->track_ids[k]);
-                    if (t)
-                        cb_library_history_add(&app->lib, t, cb_time_now(), 0, h->name);
-                }
-            }
-            for (int m = 0; m < nb_have; m++) {
-                free(have[m].session);
-                free(have[m].label);
-            }
-            free(have);
+            /* The History loads here, on Apply — the one place it is
+             * loaded, so a read never pre-loads it and an apply never
+             * doubles it. */
+            cb_stick_import_history(&app->lib, &s);
             ui->sync_stage = 2;
             cb_app_rebuild_rows(app);
         }

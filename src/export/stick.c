@@ -1750,6 +1750,79 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
     return ret;
 }
 
+/* Imports the stick's history sessions into deck_history under their own
+ * names — the one place the History is loaded, on Apply. A session an
+ * earlier apply already took (its marker matches) is skipped; within a
+ * session a track played twice stays twice (only the rows deck_history
+ * already holds are not added again), and a track the library lacks is
+ * kept as a greyed row under the stick's own name. */
+int cb_stick_import_history(CBLibrary *lib, const CBStickState *s)
+{
+    const struct CBStickPriv *p = s->priv;
+    CBHistoryEntry *he = NULL;
+    int nh = 0;
+    int ret = cb_library_history(lib, &he, &nh);
+    if (ret < 0)
+        return ret;
+    for (int i = 0; i < s->nb_hist && ret >= 0; i++) {
+        const CBHistList *h = &s->hist[i];
+        char key[48];
+        snprintf(key, sizeof(key), "sync.history.%.16s.%c%u", p->stick_key, h->source, h->id);
+        char name[sizeof(((CBSyncItem *)0)->session)];
+        session_name(name, h->name);
+        char *v = NULL;
+        if (cb_library_setting_get(lib, key, &v) >= 0 && v) {
+            int count; unsigned crc; char mark;
+            bool done = sscanf(v, "%d:%x:%c", &count, &crc, &mark) == 3 && mark == 'h' &&
+                        count == h->nb && history_crc(h, h->nb) == crc;
+            free(v);
+            if (done)
+                continue;
+        }
+        int64_t stamp = cb_time_now();
+        for (int a = 0; a < h->nb && ret >= 0; a++) {
+            uint64_t id = h->track_ids[a];
+            int occ = 0;
+            for (int m = 0; m <= a; m++)
+                if (h->track_ids[m] == id)
+                    occ++;
+            int cov = 0;
+            for (int m = 0; m < nh; m++)
+                if (he[m].track_id == id && he[m].player == 0 &&
+                    he[m].session[0] && !strcmp(he[m].session, name))
+                    cov++;
+            if (cov >= occ)
+                continue;
+            const CBTrack *t = cb_library_find_stick(lib, s, id);
+            if (t) {
+                ret = cb_library_history_add(lib, t, stamp, 0, name);
+            } else {
+                const CBStickMeta *m = cb_stick_meta(s, id);
+                char label[512];
+                if (m && m->title[0])
+                    snprintf(label, sizeof(label), "%s%s%s", m->title,
+                             m->artist[0] ? " - " : "", m->artist);
+                else
+                    snprintf(label, sizeof(label), "track %llu", (unsigned long long)id);
+                ret = cb_library_history_add_stick(lib, id, stamp, 0, name, label);
+            }
+        }
+        if (ret < 0)
+            break;
+        char *nv = cb_asprintf("%d:%08x:h", h->nb, history_crc(h, h->nb));
+        if (!nv || cb_library_setting_set(lib, key, nv) < 0) {
+            free(nv);
+            ret = CB_ERROR(EIO);
+            break;
+        }
+        free(nv);
+    }
+    for (int i = 0; i < nh; i++)
+        free(he[i].session);
+    free(he);
+    return ret;
+}
+
 static int play_items(const CBLibrary *lib, const CBStickState *s, CBArray *items)
 {
     const struct CBStickPriv *p = s->priv;

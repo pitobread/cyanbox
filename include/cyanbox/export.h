@@ -327,6 +327,10 @@ int  cb_stick_diff(CBLibrary *lib, const CBStickState *s, CBSyncItem **items, in
  * again, by its marker setting), settings into lib->cfg (saved). Returns
  * the number applied. */
 int  cb_stick_apply(CBLibrary *lib, const CBSyncItem *items, int nb, cb_progress_cb cb, void *opaque);
+/* Loads the stick's history sessions into deck_history under their own
+ * names — the one place the History is loaded, on Apply. Skips a session an
+ * earlier apply already took; a track played twice stays twice. */
+int  cb_stick_import_history(CBLibrary *lib, const CBStickState *s);
 /* read + diff + apply everything. Returns the number applied. */
 int  cb_pull(CBLibrary *lib, const char *stick, cb_progress_cb cb, void *opaque);
 
