@@ -1776,6 +1776,10 @@ static void sync_dialog(UiState *ui)
                         snprintf(name, sizeof(name), "%s settings", ui_setting_titles[section]);
                     else if (it->kind == CB_SYNC_SETTING)
                         snprintf(name, sizeof(name), "My Settings");
+                    else if (it->track_id)
+                        /* A stick track the library does not hold: its own
+                         * name, not a dash. */
+                        ui_stick_track_name(app, &s, it->track_id, name, sizeof(name));
                     ImGui::TextUnformatted(name);
                     ImGui::TableSetColumnIndex(3);
                     char detail[256];
@@ -1785,6 +1789,50 @@ static void sync_dialog(UiState *ui)
                 }
                 ImGui::EndTable();
             }
+        }
+        /* The stick's history sessions, in the order played: the entries
+         * that are in the library by their names, the rest as the stick
+         * carries them (read-only; the sync items above pull the linked
+         * plays). Shown before the playlists so it is not below the fold. */
+        if (s.nb_hist > 0) {
+            ImGui::Spacing();
+            ImGui::SeparatorText("History on the stick");
+            ImGui::BeginDisabled();
+            ImGuiTableFlags tf = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
+                                 ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable;
+            if (ImGui::BeginTable("##stichist", 3, tf, ImVec2(0, PX(160)))) {
+                ImGui::TableSetupColumn("Session", ImGuiTableColumnFlags_WidthFixed, PX(170));
+                ImGui::TableSetupColumn("Track", ImGuiTableColumnFlags_WidthStretch, 2);
+                ImGui::TableSetupColumn("In the library", ImGuiTableColumnFlags_WidthFixed, PX(110));
+                ImGui::TableHeadersRow();
+                for (int i = 0; i < s.nb_hist; i++) {
+                    CBHistList *h = &s.hist[i];
+                    for (int k = 0; k < h->nb; k++) {
+                        ImGui::TableNextRow();
+                        if (k == 0)
+                            ImGui::TableSetColumnIndex(0), ImGui::TextUnformatted(h->name);
+                        else
+                            ImGui::TableSetColumnIndex(0), ImGui::Dummy(ImVec2(0, 0));
+                        ImGui::TableSetColumnIndex(1);
+                        char name[256];
+                        ImGui::TextUnformatted(ui_stick_track_name(app, &s, h->track_ids[k], name, sizeof(name)));
+                        ImGui::TableSetColumnIndex(2);
+                        if (cb_library_find_stick(&app->lib, &s, h->track_ids[k]))
+                            ImGui::TextUnformatted("yes");
+                        else
+                            ImGui::TextDisabled("no");
+                    }
+                    if (h->nb == 0) {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::TextUnformatted(h->name);
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::TextDisabled("(empty)");
+                    }
+                }
+                ImGui::EndTable();
+            }
+            ImGui::EndDisabled();
         }
         /* The stick's own playlists (export.pdb's tree): shown as they
          * stand, and a playlist whose tracks are in the library imports
@@ -1845,50 +1893,6 @@ static void sync_dialog(UiState *ui)
                 }
                 ImGui::Unindent(PX(14) * depth);
             }
-        }
-        /* The stick's history sessions, in the order played: the entries
-         * that are in the library by their names, the rest as the stick
-         * carries them (read-only; the sync items above pull the linked
-         * plays). */
-        if (s.nb_hist > 0) {
-            ImGui::Spacing();
-            ImGui::SeparatorText("History on the stick");
-            ImGui::BeginDisabled();
-            ImGuiTableFlags tf = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg |
-                                 ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable;
-            if (ImGui::BeginTable("##stichist", 3, tf, ImVec2(0, PX(160)))) {
-                ImGui::TableSetupColumn("Session", ImGuiTableColumnFlags_WidthFixed, PX(170));
-                ImGui::TableSetupColumn("Track", ImGuiTableColumnFlags_WidthStretch, 2);
-                ImGui::TableSetupColumn("In the library", ImGuiTableColumnFlags_WidthFixed, PX(110));
-                ImGui::TableHeadersRow();
-                for (int i = 0; i < s.nb_hist; i++) {
-                    CBHistList *h = &s.hist[i];
-                    for (int k = 0; k < h->nb; k++) {
-                        ImGui::TableNextRow();
-                        if (k == 0)
-                            ImGui::TableSetColumnIndex(0), ImGui::TextUnformatted(h->name);
-                        else
-                            ImGui::TableSetColumnIndex(0), ImGui::Dummy(ImVec2(0, 0));
-                        ImGui::TableSetColumnIndex(1);
-                        char name[256];
-                        ImGui::TextUnformatted(ui_stick_track_name(app, &s, h->track_ids[k], name, sizeof(name)));
-                        ImGui::TableSetColumnIndex(2);
-                        if (cb_library_find_stick(&app->lib, &s, h->track_ids[k]))
-                            ImGui::TextUnformatted("yes");
-                        else
-                            ImGui::TextDisabled("no");
-                    }
-                    if (h->nb == 0) {
-                        ImGui::TableNextRow();
-                        ImGui::TableSetColumnIndex(0);
-                        ImGui::TextUnformatted(h->name);
-                        ImGui::TableSetColumnIndex(1);
-                        ImGui::TextDisabled("(empty)");
-                    }
-                }
-                ImGui::EndTable();
-            }
-            ImGui::EndDisabled();
         }
         /* Apply stays live when there is something to take even with no sync
          * items: the stick's playlists and history are imported with it, so a
