@@ -1852,7 +1852,12 @@ static void sync_dialog(UiState *ui)
             }
             ImGui::EndDisabled();
         }
-        ImGui::BeginDisabled(accepted == 0);
+        /* Apply stays live when there is something to take even with no sync
+         * items: the stick's playlists and history are imported with it, so a
+         * "nothing to sync" stick that still holds a playlist or a history
+         * session can be loaded. */
+        const bool has_stick_data = s.nb_playlists > 0 || s.nb_hist > 0;
+        ImGui::BeginDisabled(accepted == 0 && !has_stick_data);
         if (ImGui::Button("Apply", ImVec2(PX(120), PX(28)))) {
             ui->sync_progress.clear();
             int ret = cb_stick_apply(&app->lib, ui->sync_items, ui->nb_sync_items, sync_progress, ui);
