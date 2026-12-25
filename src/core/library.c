@@ -1674,11 +1674,23 @@ int cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, 
     return ret;
 }
 
+int cb_library_history_add_stick(CBLibrary *lib, uint64_t stick_id, int64_t played_at, int player,
+                                 const char *session, const char *label)
+{
+    sqlite3_stmt *st = cb_db_stmt(lib->db, CB_STMT_HISTORY_INSERT_STICK);
+    cb_db_bind_int(lib->db, st, 1, (int64_t)stick_id);
+    cb_db_bind_int(lib->db, st, 2, played_at);
+    cb_db_bind_int(lib->db, st, 3, player);
+    cb_db_bind_text(lib->db, st, 4, session ? session : "");
+    cb_db_bind_text(lib->db, st, 5, label ? label : "");
+    return cb_db_done(lib->db, st, label ? label : "history");
+}
+
 int cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb)
 {
     *out = NULL;
     *nb = 0;
-    sqlite3_stmt *st = cb_db_prepare(lib->db, "SELECT id, track_id, played_at, player, session "
+    sqlite3_stmt *st = cb_db_prepare(lib->db, "SELECT id, track_id, played_at, player, session, label "
                                               "FROM deck_history ORDER BY played_at, id");
     if (!st)
         return CB_ERROR(EIO);
@@ -1695,17 +1707,22 @@ int cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb)
             /* The CDJ session the row came off, "" the decks' and the
              * manual adds. */
             .session   = cb_strdup(s ? (const char *)s : ""),
+            .label     = cb_strdup(sqlite3_column_text(st, 5)
+                                   ? (const char *)sqlite3_column_text(st, 5) : ""),
         };
-        if (!e.session || !cb_array_push(&a, &e)) {
+        if (!e.session || !e.label || !cb_array_push(&a, &e)) {
             free(e.session);
+            free(e.label);
             ret = CB_ERROR(ENOMEM);
             break;
         }
     }
     sqlite3_finalize(st);
     if (ret < 0) {
-        for (size_t i = 0; i < a.nb; i++)
+        for (size_t i = 0; i < a.nb; i++) {
             free(((CBHistoryEntry *)a.data)[i].session);
+            free(((CBHistoryEntry *)a.data)[i].label);
+        }
         cb_array_free(&a);
         return ret;
     }
@@ -1775,9 +1792,10 @@ int cb_library_history_export_text(const CBLibrary *lib, const char *path, const
             else
                 snprintf(deck, sizeof(deck), "hand");
             char display[512];
-            const char *title = t ? cb_track_display(t, display, sizeof(display)) : "(unknown track)";
+            const char *title = t ? cb_track_display(t, display, sizeof(display))
+                                  : (e->label && e->label[0] ? e->label : "(unknown track)");
             fprintf(f, "%s  %-7s  [%s]  %s\n", pw, deck, e->session[0] ? e->session : "-", title);
-            fprintf(f, "  %s\n", t ? t->path : "(unknown track)");
+            fprintf(f, "  %s\n", t ? t->path : "(not in the library)");
         }
         if (fclose(f))
             ret = CB_ERROR(ENOMEM);
@@ -1788,8 +1806,10 @@ int cb_library_history_export_text(const CBLibrary *lib, const char *path, const
         cb_err("cannot write %s: %s", abs, strerror(-ret));
 out:
     free(text);
-    for (int i = 0; i < nb; i++)
+    for (int i = 0; i < nb; i++) {
         free(entries[i].session);
+        free(entries[i].label);
+    }
     free(entries);
     free(abs);
     return ret;

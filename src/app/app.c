@@ -233,6 +233,7 @@ struct CBAppPriv {
     uint64_t *history;
     int64_t  *history_entry;
     int      *history_set;
+    char    **history_label;   /* the stick's name, for a row the library lacks */
     int       nb_history;
     unsigned  history_generation;
     int64_t  *history_sets;
@@ -3441,12 +3442,14 @@ static int history_tracks(CBApp *app)
     uint64_t *ids = ret >= 0 ? malloc(nr * sizeof(*ids)) : NULL;
     int64_t *entries = ids ? malloc(nr * sizeof(*entries)) : NULL;
     int *set_of = entries ? malloc(nr * sizeof(*set_of)) : NULL;
-    int64_t *sets = set_of ? malloc(nr * 2 * sizeof(*sets)) : NULL;
+    char **labels = set_of ? calloc(nr, sizeof(*labels)) : NULL;
+    int64_t *sets = labels ? malloc(nr * 2 * sizeof(*sets)) : NULL;
     if (!sets) {
         free(h);
         free(ids);
         free(entries);
         free(set_of);
+        free(labels);
         return ret < 0 ? ret : CB_ERROR(ENOMEM);
     }
     HistorySession *sessions = NULL;
@@ -3471,11 +3474,13 @@ static int history_tracks(CBApp *app)
         int64_t end = h[i].played_at +
                       (t && h[i].player && t->duration > 0 ? (int64_t)ceil(t->duration) : 0);
         sets[2 * nb_sets - 1] = CB_MAX(sets[2 * nb_sets - 1], end);
-        if (!t)
-            continue;
+        /* A track the library does not hold stays as a greyed row (the
+         * view draws it from the entry's label), not dropped. */
         ids[n] = h[i].track_id;
         entries[n] = h[i].id;
         set_of[n] = nb_sets - 1;
+        if (h[i].label && h[i].label[0])
+            labels[n] = cb_strdup(h[i].label);
         /* The session the row is of (the tree's nodes and the view's
          * filter); its rows join it in the order they were played, which
          * the table's order already is (the play's id is the insertion
@@ -3536,6 +3541,9 @@ sessions_done:
         free(ids);
         free(entries);
         free(set_of);
+        for (int m = 0; m < n; m++)
+            free(labels ? labels[m] : NULL);
+        free(labels);
         free(sets);
         return ret;
     }
@@ -3565,10 +3573,14 @@ sessions_done:
     free(priv->history);
     free(priv->history_entry);
     free(priv->history_set);
+    for (int m = 0; m < priv->nb_history; m++)
+        free(priv->history_label ? priv->history_label[m] : NULL);
+    free(priv->history_label);
     free(priv->history_sets);
     priv->history = ids;
     priv->history_entry = entries;
     priv->history_set = set_of;
+    priv->history_label = labels;
     priv->nb_history = n;
     priv->history_sets = sets;
     priv->nb_history_sets = nb_sets;
@@ -3616,6 +3628,13 @@ void cb_app_show_history_session(CBApp *app, const char *name)
     app->sort_column = -1;
     app->sort_descending = false;
     cb_app_rebuild_rows(app);
+}
+
+const char *cb_app_history_label(CBApp *app, int row)
+{
+    if (!app->current_history || row < 0 || row >= app->priv->nb_history)
+        return NULL;
+    return app->priv->history_label ? app->priv->history_label[row] : NULL;
 }
 
 bool cb_app_history_row(CBApp *app, int row, int64_t *entry, int *set)
@@ -4391,6 +4410,9 @@ void cb_app_destroy(CBApp *app)
     free(priv->history);
     free(priv->history_entry);
     free(priv->history_set);
+    for (int m = 0; m < priv->nb_history; m++)
+        free(priv->history_label ? priv->history_label[m] : NULL);
+    free(priv->history_label);
     free(priv->history_sets);
     for (int i = 0; i < priv->nb_history_sessions; i++) {
         free(priv->history_sessions[i].name);

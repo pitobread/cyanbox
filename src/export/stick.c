@@ -1688,8 +1688,21 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
                     anon = m;
             }
             const CBTrack *t = cb_library_find_stick(lib, s, id);
-            if (!t)
+            if (!t) {
+                /* Not in the library: keep the play as a greyed row under
+                 * the stick's own name, so the session shows every play. */
+                const CBStickMeta *m = cb_stick_meta(s, id);
+                char label[512];
+                if (m && m->title[0])
+                    snprintf(label, sizeof(label), "%s%s%s", m->title,
+                             m->artist[0] ? " - " : "", m->artist);
+                else
+                    snprintf(label, sizeof(label), "track %llu", (unsigned long long)id);
+                ret = cb_library_history_add_stick(lib, id, stamp, 0, name, label);
+                if (ret < 0)
+                    break;
                 continue;
+            }
             /* Named the list, not added beside it (the view would show
              * the play twice). */
             if (anon >= 0) {

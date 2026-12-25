@@ -246,9 +246,14 @@ typedef struct CBHistoryEntry {
     int64_t  played_at;         /* epoch seconds */
     int      player;            /* the deck's number, 0 added by hand */
     char    *session;           /* the CDJ's list name, "" the rest */
+    char    *label;             /* the stick's display name, for a track the library lacks */
 } CBHistoryEntry;
 int      cb_library_history_add(CBLibrary *lib, const CBTrack *t, int64_t played_at, int player,
                                 const char *session);
+/* A row for a track the library does not hold: its stick id and display
+ * name are kept so the History can show it greyed. */
+int      cb_library_history_add_stick(CBLibrary *lib, uint64_t stick_id, int64_t played_at,
+                                      int player, const char *session, const char *label);
 /* Every row, oldest first (by played_at, then as added); the caller frees
  * each session and the array. */
 int      cb_library_history(CBLibrary *lib, CBHistoryEntry **out, int *nb);

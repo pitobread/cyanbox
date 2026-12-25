@@ -88,7 +88,8 @@ if ffmpeg_prog.found()
         include_directories: cb_inc, dependencies: [ cb_app_dep ])
     test('app', test_app,
         args: [ app_click_wav, meson.current_build_dir() / 'test-app', app_long_wav ],
-        suite: 'app', env: app_test_env, timeout: 300, is_parallel: false)
+        suite: 'app', env: app_test_env, timeout: 300, is_parallel: false,
+        workdir: meson.project_source_root())
 
     # Wildchild at the import (suite 'wildchild'): the read-only measure
     # and its skip path over the application (no analysis runs: the

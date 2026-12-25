@@ -126,7 +126,7 @@ const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS] = {
 
 /* --------------------------------------------------------------- schema */
 
-#define CB_DB_SCHEMA 5
+#define CB_DB_SCHEMA 6
 
 static const char schema[] =
     "CREATE TABLE track ("
@@ -270,7 +270,8 @@ static const char schema[] =
     "  track_id  INTEGER NOT NULL REFERENCES track(id) ON DELETE CASCADE,"
     "  played_at INTEGER NOT NULL,"
     "  player    INTEGER NOT NULL,"
-    "  session   TEXT NOT NULL DEFAULT ''"
+    "  session   TEXT NOT NULL DEFAULT '',"
+    "  label     TEXT NOT NULL DEFAULT ''"
     ") STRICT;"
     "CREATE INDEX deck_history_track ON deck_history(track_id);"
 
@@ -307,6 +308,8 @@ static const char *const fixed_sql[CB_STMT_NB] = {
     [CB_STMT_PLAY_INSERT]     = "INSERT INTO play (track_id, played_at) VALUES (?1, ?2)",
     [CB_STMT_HISTORY_INSERT]  = "INSERT INTO deck_history (track_id, played_at, player, session) "
                                 "VALUES (?1, ?2, ?3, ?4)",
+    [CB_STMT_HISTORY_INSERT_STICK] = "INSERT INTO deck_history (track_id, played_at, player, session, label) "
+                                     "VALUES (?1, ?2, ?3, ?4, ?5)",
     [CB_STMT_HISTORY_DELETE]  = "DELETE FROM deck_history WHERE track_id = ?1",
     [CB_STMT_HISTORY_DELETE_ENTRY] = "DELETE FROM deck_history WHERE id = ?1 RETURNING track_id",
     [CB_STMT_HISTORY_SESSION]     = "UPDATE deck_history SET session = ?2 WHERE id = ?1 AND session = '' "
@@ -675,6 +678,19 @@ static int create(CBDb *db, int64_t version)
             ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN wc_lufs REAL NOT NULL DEFAULT 0");
             if (ret >= 0)
                 ret = cb_db_exec(db, "ALTER TABLE track ADD COLUMN wc_peak REAL NOT NULL DEFAULT 0");
+        }
+        else if (now == 5) {
+            /* Idempotent: a library built from the current schema already
+             * carries the column, so only add it when it is missing. */
+            int has = 0;
+            sqlite3_stmt *ci = cb_db_prepare(db, "SELECT COUNT(*) FROM pragma_table_info('deck_history') "
+                                                  "WHERE name='label'");
+            if (ci && cb_db_row(db, ci, "checking the history schema") > 0)
+                has = sqlite3_column_int(ci, 0);
+            if (ci)
+                sqlite3_finalize(ci);
+            if (ret >= 0 && !has)
+                ret = cb_db_exec(db, "ALTER TABLE deck_history ADD COLUMN label TEXT NOT NULL DEFAULT ''");
         }
         else {
             cb_err("%s: at schema %lld, this build migrates up from 1, 2 and 3",

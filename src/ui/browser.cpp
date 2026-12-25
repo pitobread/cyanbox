@@ -748,8 +748,41 @@ static void track_row(UiState *ui, RowCtx *rc, int r, float row_h)
 {
     CBApp *app = ui->app;
     CBTrack *t = row_track(app, r);
-    if (!t)
+    if (!t) {
+        /* A History row whose track the library does not hold: a greyed
+         * placeholder carrying the stick's name, so the session shows every
+         * play it made. */
+        const char *label = cb_app_history_label(app, r);
+        ImGui::TableNextRow(ImGuiTableRowFlags_None, row_h);
+        if (rc->stripes)
+            ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,
+                                   ImGui::GetColorU32(r & 1 ? ImGuiCol_TableRowBgAlt : ImGuiCol_TableRowBg));
+        int64_t entry = row_entry(app, r);
+        ImGui::PushID((void *)(uintptr_t)(entry ? (uint64_t)entry : (uint64_t)(r + 1)));
+        ImGui::TableSetColumnIndex(COL_IDX);
+        bool sel = false;
+        for (const auto &p : ui->history_picked)
+            if (p.first == entry)
+                sel = true;
+        ui->rows_selected_drawn += sel;
+        ImVec2 rp = ImGui::GetCursorScreenPos();
+        ImGuiSelectableFlags sf = ImGuiSelectableFlags_SpanAllColumns |
+                                  ImGuiSelectableFlags_AllowOverlap |
+                                  ImGuiSelectableFlags_NoPadWithHalfSpacing;
+        if (ImGui::Selectable("##row", sel, sf, ImVec2(0, row_h))) {
+            rc->clicked_row = r;
+            rc->double_clicked = false;
+        }
+        char num[16];
+        snprintf(num, sizeof(num), "%u", app->row_numbers ? app->row_numbers[r] : (unsigned)r + 1);
+        cell_text(ui, rp, ImGui::GetContentRegionAvail().x, row_h, num, UI_FAINT, true, nullptr, 15.0f);
+        ImGui::TableSetColumnIndex(COL_TITLE);
+        ImVec2 tp = ImGui::GetCursorScreenPos();
+        cell_text(ui, tp, ImGui::GetContentRegionAvail().x, row_h,
+                  label && label[0] ? label : "(unknown)", UI_FAINT, true, nullptr, 15.0f);
+        ImGui::PopID();
         return;
+    }
     ImGui::TableNextRow(ImGuiTableRowFlags_None, row_h);
     if (rc->stripes)
         ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0,

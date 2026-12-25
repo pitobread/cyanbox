@@ -413,6 +413,9 @@ int  cb_app_history_count(CBApp *app);
  * and while the rows wait to be made again. */
 #define CB_APP_HISTORY_GAP (15 * 60)
 bool cb_app_history_row(CBApp *app, int row, int64_t *entry, int *set);
+/* The stick's display name for a History row the library does not hold,
+ * NULL otherwise. */
+const char *cb_app_history_label(CBApp *app, int row);
 /* When a set started (its first play) and ended (as its last track did:
  * its start and its length when a deck played it, not after the next set
  * started). */

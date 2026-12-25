@@ -36,6 +36,7 @@ enum CBStmtId {
     CB_STMT_TRACK_PLAYED,       /* ?1 id ?2 play_count ?3 last_played */
     CB_STMT_PLAY_INSERT,        /* ?1 track_id ?2 played_at */
     CB_STMT_HISTORY_INSERT,     /* ?1 track_id ?2 played_at ?3 player */
+    CB_STMT_HISTORY_INSERT_STICK, /* ?1 track_id ?2 played_at ?3 player ?4 session ?5 label */
     CB_STMT_HISTORY_DELETE,     /* ?1 track_id */
     CB_STMT_HISTORY_DELETE_ENTRY, /* ?1 id; returns its track_id */
     CB_STMT_HISTORY_SESSION,      /* ?1 id ?2 session, only while the row's is still ""; returns its track_id */
