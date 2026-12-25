@@ -1770,15 +1770,12 @@ int cb_stick_import_history(CBLibrary *lib, const CBStickState *s)
         snprintf(key, sizeof(key), "sync.history.%.16s.%c%u", p->stick_key, h->source, h->id);
         char name[sizeof(((CBSyncItem *)0)->session)];
         session_name(name, h->name);
-        char *v = NULL;
-        if (cb_library_setting_get(lib, key, &v) >= 0 && v) {
-            int count; unsigned crc; char mark;
-            bool done = sscanf(v, "%d:%x:%c", &count, &crc, &mark) == 3 && mark == 'h' &&
-                        count == h->nb && history_crc(h, h->nb) == crc;
-            free(v);
-            if (done)
-                continue;
-        }
+        /* No marker skip here: the occ/cov pass below already adds only the
+         * rows deck_history lacks, so a repeated Apply is harmless and a
+         * cleared history re-imports in full. A stale marker (the rows were
+         * wiped but the setting survived) would otherwise skip the session
+         * and leave History empty. The marker is still stamped at the end
+         * for the sync diff's done-count. */
         int64_t stamp = cb_time_now();
         for (int a = 0; a < h->nb && ret >= 0; a++) {
             uint64_t id = h->track_ids[a];
