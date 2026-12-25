@@ -1926,14 +1926,31 @@ static void sync_dialog(UiState *ui)
                     cb_library_import_playlist(&app->lib, pl->name, resolved.data(),
                                                (int)resolved.size());
             }
+            /* The read already put each session's plays into deck_history;
+             * the apply must not add them twice, so a play already there
+             * (same track, same session) is skipped. */
+            CBHistoryEntry *have = nullptr;
+            int nb_have = 0;
+            cb_library_history(&app->lib, &have, &nb_have);
             for (int i = 0; i < s.nb_hist; i++) {
                 CBHistList *h = &s.hist[i];
                 for (int k = 0; k < h->nb; k++) {
+                    bool seen = false;
+                    for (int m = 0; m < nb_have; m++)
+                        if (have[m].track_id == h->track_ids[k] && !strcmp(have[m].session, h->name))
+                            seen = true;
+                    if (seen)
+                        continue;
                     CBTrack *t = cb_library_find_stick(&app->lib, &s, h->track_ids[k]);
                     if (t)
                         cb_library_history_add(&app->lib, t, cb_time_now(), 0, h->name);
                 }
             }
+            for (int m = 0; m < nb_have; m++) {
+                free(have[m].session);
+                free(have[m].label);
+            }
+            free(have);
             ui->sync_stage = 2;
             cb_app_rebuild_rows(app);
         }
