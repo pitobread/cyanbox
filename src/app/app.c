@@ -3228,8 +3228,9 @@ int cb_app_start_export(CBApp *app)
 /* --------------------------------------------------------------------- rows */
 
 typedef struct RowKey {
-    uint32_t index;             /* in lib->tracks */
+    uint32_t index;             /* in lib->tracks; past the end for a greyed row */
     uint32_t number;            /* `#`: the place in the view's own order, from 1 */
+    const char *label;          /* the stick's name, for a greyed History row */
 } RowKey;
 
 typedef struct SortCtx {
@@ -3339,12 +3340,26 @@ static SortVal sort_value(const CBTrack *t, int column)
     return v;
 }
 
+/* A greyed History row's sort value: the stick's name stands in for the
+ * title, every other column is unknown (it sorts last). */
+static SortVal sort_value_grey(const char *label, int column)
+{
+    SortVal v = { 0 };
+    if (column == CB_COL_TITLE) {
+        v.str = label;
+        v.known = v.str && v.str[0];
+    }
+    return v;
+}
+
 static int compare_rows(const void *pa, const void *pb, void *opaque)
 {
     const RowKey *ra = pa, *rb = pb;
     const SortCtx *ctx = opaque;
-    SortVal va = sort_value(ctx->lib->tracks[ra->index], ctx->column);
-    SortVal vb = sort_value(ctx->lib->tracks[rb->index], ctx->column);
+    const CBTrack *ta = ra->index < ctx->lib->nb_tracks ? ctx->lib->tracks[ra->index] : NULL;
+    const CBTrack *tb = rb->index < ctx->lib->nb_tracks ? ctx->lib->tracks[rb->index] : NULL;
+    SortVal va = ta ? sort_value(ta, ctx->column) : sort_value_grey(ra->label, ctx->column);
+    SortVal vb = tb ? sort_value(tb, ctx->column) : sort_value_grey(rb->label, ctx->column);
 
     if (va.known != vb.known)
         return va.known ? -1 : 1;
@@ -3395,6 +3410,15 @@ static bool track_matches(const CBTrack *t, char **words, int nb_words)
             !field_matches(t->meta.comment, w) && !field_matches(cb_path_base(t->path), w))
             return false;
     }
+    return true;
+}
+
+/* A greyed History row matches the search on the stick's name alone. */
+static bool label_matches(const char *label, char **words, int nb_words)
+{
+    for (int i = 0; i < nb_words; i++)
+        if (!field_matches(label, words[i]))
+            return false;
     return true;
 }
 
@@ -3632,9 +3656,27 @@ void cb_app_show_history_session(CBApp *app, const char *name)
 
 const char *cb_app_history_label(CBApp *app, int row)
 {
-    if (!app->current_history || row < 0 || row >= app->priv->nb_history)
+    if (!app->current_history || row < 0 || row >= app->nb_rows ||
+        history_tracks(app) < 0)
         return NULL;
-    return app->priv->history_label ? app->priv->history_label[row] : NULL;
+    /* `#` numbers the rows in the History's own order: the label sits at
+     * the play's place, not the view's row. A session's view numbers its
+     * rows within the session, so its place maps through the session's
+     * rows to the whole History's. */
+    uint32_t k = app->row_numbers[row] - 1;
+    int h = (int)k;
+    if (app->current_history_session) {
+        const HistorySession *ss = NULL;
+        for (int i = 0; i < app->priv->nb_history_sessions; i++)
+            if (!strcmp(app->priv->history_sessions[i].name, app->current_history_session))
+                ss = &app->priv->history_sessions[i];
+        if (!ss || k >= (uint32_t)ss->nb_rows)
+            return NULL;
+        h = ss->rows[k];
+    }
+    if (h < 0 || h >= app->priv->nb_history)
+        return NULL;
+    return app->priv->history_label ? app->priv->history_label[h] : NULL;
 }
 
 bool cb_app_history_row(CBApp *app, int row, int64_t *entry, int *set)
@@ -3742,6 +3784,7 @@ void cb_app_rebuild_rows(CBApp *app)
      * playlist's. */
     CBLinkTagList *tags = pl || !app->current_tag_list ? NULL : cb_app_tag_list(app);
     uint64_t *tag_ids = NULL;
+    const char **hlabels = NULL;   /* the stick's name per History row, for a greyed one */
     int nb_tags = 0;
     if (tags) {
         uint32_t *v = malloc(CB_LINK_TAG_LIST_MAX * sizeof(*v));
@@ -3763,12 +3806,21 @@ void cb_app_rebuild_rows(CBApp *app)
                     ss = &hp->history_sessions[i];
             if (ss && (tag_ids = malloc((size_t)CB_MAX(ss->nb_rows, 1) * sizeof(*tag_ids)))) {
                 nb_tags = ss->nb_rows;
-                for (int i = 0; i < ss->nb_rows; i++)
+                hlabels = calloc((size_t)nb_tags, sizeof(*hlabels));
+                for (int i = 0; i < ss->nb_rows; i++) {
                     tag_ids[i] = hp->history[ss->rows[i]];
+                    if (hlabels)
+                        hlabels[i] = hp->history_label[ss->rows[i]];
+                }
             }
         } else if ((tag_ids = malloc((size_t)CB_MAX(hp->nb_history, 1) * sizeof(*tag_ids)))) {
             nb_tags = hp->nb_history;
-            memcpy(tag_ids, hp->history, (size_t)nb_tags * sizeof(*tag_ids));
+            hlabels = calloc((size_t)nb_tags, sizeof(*hlabels));
+            for (int i = 0; i < nb_tags; i++) {
+                tag_ids[i] = hp->history[i];
+                if (hlabels)
+                    hlabels[i] = hp->history_label[i];
+            }
         }
     }
     bool own = pl || tag_ids;
@@ -3788,6 +3840,7 @@ void cb_app_rebuild_rows(CBApp *app)
     RowKey *keys = calloc(CB_MAX(cap, 1), sizeof(*keys));
     if (!keys) {
         free(tag_ids);
+        free(hlabels);
         cb_err("out of memory building the track table");
         return;
     }
@@ -3801,8 +3854,19 @@ void cb_app_rebuild_rows(CBApp *app)
         const CBTrack *t = pl      ? cb_library_find_id(lib, pl->track_ids[i])
                          : tag_ids ? cb_library_find_id(lib, tag_ids[i])
                                    : lib->tracks[i];
-        if (!t)
+        if (!t) {
+            /* A History row whose track the library does not hold stays as
+             * a greyed row: it keeps its place, indexed past the library's
+             * tracks so row_track returns NULL and the view draws its
+             * label. The decks' and the collection's rows have no such
+             * case — a missing file is still a track of the library. */
+            if (tag_ids)
+                keys[nb++] = (RowKey) {
+                    .index = (uint32_t)lib->nb_tracks,
+                    .label = hlabels ? hlabels[i] : NULL,
+                };
             continue;
+        }
         if (none ? !in_none(app->priv, i) : album && !in_album(t, album))
             continue;
         if (artist && !in_artist(priv, artist_at, i))
@@ -3812,6 +3876,7 @@ void cb_app_rebuild_rows(CBApp *app)
         };
     }
     free(tag_ids);
+    free(hlabels);
 
     /* The view's own order, which `#` numbers before the search and the
      * sort: a playlist's; else the collection's (cb_app_albums), None's
@@ -3827,7 +3892,10 @@ void cb_app_rebuild_rows(CBApp *app)
     if (nb_words) {
         int kept = 0;
         for (int i = 0; i < nb; i++) {
-            if (track_matches(lib->tracks[keys[i].index], words, nb_words))
+            const CBTrack *t = keys[i].index < lib->nb_tracks
+                              ? lib->tracks[keys[i].index] : NULL;
+            if (t ? track_matches(t, words, nb_words)
+                  : label_matches(keys[i].label, words, nb_words))
                 keys[kept++] = keys[i];
         }
         nb = kept;
