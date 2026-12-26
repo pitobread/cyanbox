@@ -1459,8 +1459,15 @@ int cb_library_remove(CBLibrary *lib, CBTrack *t)
     sqlite3_stmt *st = cb_db_stmt(lib->db, CB_STMT_TRACK_DELETE);
     cb_db_bind_int(lib->db, st, 1, (int64_t)t->id);
     ret = cb_db_done(lib->db, st, t->path);
-    /* The entries went with the track (ON DELETE CASCADE); the playlists
+    /* The playlist entries went with the track (ON DELETE CASCADE); the
+     * history rows lost their cascade in schema 7 (a greyed row carries the
+     * stick's id, not a track id), so they are deleted here; the playlists
      * that held it are renumbered so positions stay dense. */
+    if (ret >= 0) {
+        sqlite3_stmt *hs = cb_db_stmt(lib->db, CB_STMT_HISTORY_DELETE);
+        cb_db_bind_int(lib->db, hs, 1, (int64_t)t->id);
+        ret = cb_db_done(lib->db, hs, t->path);
+    }
     if (ret >= 0)
         ret = cb_core_playlists_drop_track(lib, t->id);
     if (ret < 0) {

@@ -183,7 +183,7 @@ static void test_create_and_add(void)
 
     sqlite3_stmt *st;
     sqlite3_prepare_v2(lib.db->db, "PRAGMA user_version", -1, &st, NULL);
-    CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 6);
+    CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 7);
     sqlite3_finalize(st);
     /* Made with incremental auto_vacuum, which only takes before WAL. */
     sqlite3_prepare_v2(lib.db->db, "PRAGMA auto_vacuum", -1, &st, NULL);
@@ -1748,7 +1748,7 @@ static int pragma(const CBLibrary *lib, const char *sql)
     return v;
 }
 
-/* A new library is schema 6 with cyanbox's application id, 'CBOX'.
+/* A new library is schema 7 with cyanbox's application id, 'CBOX'.
  * Nothing older is converted: rxbox's library (application id 'RXBX',
  * schema 10) is no cyanbox library, and is refused untouched. */
 static void test_identity(void)
@@ -1757,7 +1757,7 @@ static void test_identity(void)
     char *db = path_in(dir, "library.db");
     CBLibrary lib;
     CHECK(cb_library_open(&lib, dir) == 0);
-    CHECK(pragma(&lib, "PRAGMA user_version") == 6);
+    CHECK(pragma(&lib, "PRAGMA user_version") == 7);
     CHECK(pragma(&lib, "PRAGMA application_id") == 0x43424F58);
     CHECK(pragma(&lib, "PRAGMA auto_vacuum") == 2);
     cb_library_close(&lib);
@@ -1805,8 +1805,8 @@ static void test_v1_migration(void)
                        NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(s);
 
-    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v1 to v6 */
-    CHECK(pragma(&lib, "PRAGMA user_version") == 6);
+    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v1 to v7 */
+    CHECK(pragma(&lib, "PRAGMA user_version") == 7);
     CHECK(lib.nb_tracks == 1);
     CBTrack *t = cb_library_find_path(&lib, "/v1/old.wav");
     CHECK(t && t->grid.bar_one == 0.0);
@@ -1847,8 +1847,8 @@ static void test_v2_migration(void)
                        NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(s);
 
-    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v2 to v5 */
-    CHECK(pragma(&lib, "PRAGMA user_version") == 6);
+    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v2 to v7 */
+    CHECK(pragma(&lib, "PRAGMA user_version") == 7);
     CHECK(lib.nb_tracks == 1);
     CBTrack *t = cb_library_find_path(&lib, "/v2/old.wav");
     CHECK(t && !t->wc_preset[0]);
@@ -1881,8 +1881,8 @@ static void test_v3_migration(void)
                        NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(s);
 
-    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v3 to v5 */
-    CHECK(pragma(&lib, "PRAGMA user_version") == 6);
+    CHECK(cb_library_open(&lib, dir) == 0);   /* migrates v3 to v7 */
+    CHECK(pragma(&lib, "PRAGMA user_version") == 7);
     CBHistoryEntry *h;
     int nh;
     CHECK(cb_library_history(&lib, &h, &nh) == 0 && nh == 1);

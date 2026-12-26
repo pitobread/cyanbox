@@ -126,7 +126,7 @@ const char *const cb_track_edit_cols[CB_TRACK_EDIT_COLS] = {
 
 /* --------------------------------------------------------------- schema */
 
-#define CB_DB_SCHEMA 6
+#define CB_DB_SCHEMA 7
 
 static const char schema[] =
     "CREATE TABLE track ("
@@ -267,7 +267,7 @@ static const char schema[] =
     "CREATE INDEX play_track ON play(track_id);"
     "CREATE TABLE deck_history ("
     "  id        INTEGER PRIMARY KEY AUTOINCREMENT,"
-    "  track_id  INTEGER NOT NULL REFERENCES track(id) ON DELETE CASCADE,"
+    "  track_id  INTEGER NOT NULL,"
     "  played_at INTEGER NOT NULL,"
     "  player    INTEGER NOT NULL,"
     "  session   TEXT NOT NULL DEFAULT '',"
@@ -691,6 +691,27 @@ static int create(CBDb *db, int64_t version)
                 sqlite3_finalize(ci);
             if (ret >= 0 && !has)
                 ret = cb_db_exec(db, "ALTER TABLE deck_history ADD COLUMN label TEXT NOT NULL DEFAULT ''");
+        }
+        else if (now == 6) {
+            /* deck_history.track_id lost its FOREIGN KEY: a greyed row (a
+             * play the library lacks) carries the stick's own track id, which
+             * is not in track(id), so the constraint rejected the insert. The
+             * ON DELETE CASCADE it carried is replaced by an explicit delete
+             * in cb_library_remove. */
+            ret = cb_db_exec(db,
+                "CREATE TABLE deck_history_new ("
+                "  id        INTEGER PRIMARY KEY AUTOINCREMENT,"
+                "  track_id  INTEGER NOT NULL,"
+                "  played_at INTEGER NOT NULL,"
+                "  player    INTEGER NOT NULL,"
+                "  session   TEXT NOT NULL DEFAULT '',"
+                "  label     TEXT NOT NULL DEFAULT ''"
+                ") STRICT;"
+                "INSERT INTO deck_history_new (id, track_id, played_at, player, session, label)"
+                "  SELECT id, track_id, played_at, player, session, label FROM deck_history;"
+                "DROP TABLE deck_history;"
+                "ALTER TABLE deck_history_new RENAME TO deck_history;"
+                "CREATE INDEX deck_history_track ON deck_history(track_id);");
         }
         else {
             cb_err("%s: at schema %lld, this build migrates up from 1, 2 and 3",
