@@ -1783,14 +1783,20 @@ int cb_stick_import_history(CBLibrary *lib, const CBStickState *s)
             for (int m = 0; m <= a; m++)
                 if (h->track_ids[m] == id)
                     occ++;
+            /* The row stores the library's track id when the track is found,
+             * the stick's id when it is not (a greyed row), so cov must count
+             * against whichever id the row will carry — comparing against the
+             * stick id alone never matches a found track's row and re-adds it
+             * on every apply. */
+            const CBTrack *t = cb_library_find_stick(lib, s, id);
+            uint64_t row_id = t ? t->id : id;
             int cov = 0;
             for (int m = 0; m < nh; m++)
-                if (he[m].track_id == id && he[m].player == 0 &&
+                if (he[m].track_id == row_id && he[m].player == 0 &&
                     he[m].session[0] && !strcmp(he[m].session, name))
                     cov++;
             if (cov >= occ)
                 continue;
-            const CBTrack *t = cb_library_find_stick(lib, s, id);
             if (t) {
                 ret = cb_library_history_add(lib, t, stamp, 0, name);
             } else {
