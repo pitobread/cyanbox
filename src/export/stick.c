@@ -1664,9 +1664,15 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
              * rows, one each, and a retry of a pass that failed midway
              * leaves no occurrence without its row. The decks' rows and
              * the other sessions' do not stand in for it. */
+            /* The row this entry will carry: the library's id for a found
+             * track, the stick's own for a greyed one — the cov counts
+             * against that, not the stick id alone, or a found track's
+             * existing rows are never seen and the backfill re-adds them. */
+            const CBTrack *t = cb_library_find_stick(lib, s, id);
+            uint64_t row_id = t ? t->id : id;
             int cov = 0, occ = 0;
             for (int m = 0; m < nh; m++)
-                if (he[m].track_id == id && he[m].player == 0 &&
+                if (he[m].track_id == row_id && he[m].player == 0 &&
                     he[m].session[0] && !strcmp(he[m].session, name))
                     cov++;
             for (int m = 0; m < k; m++)
@@ -1681,13 +1687,12 @@ static int history_backfill(CBLibrary *lib, const CBStickState *s)
              * History's. The oldest such, as the view orders them. */
             int anon = -1;
             for (int m = 0; m < nh; m++) {
-                if (he[m].track_id != id || he[m].player != 0 || he[m].session[0])
+                if (he[m].track_id != row_id || he[m].player != 0 || he[m].session[0])
                     continue;
                 if (anon < 0 ||
                     (!play_at(pl, np, id, he[anon].played_at) && play_at(pl, np, id, he[m].played_at)))
                     anon = m;
             }
-            const CBTrack *t = cb_library_find_stick(lib, s, id);
             if (!t) {
                 /* Not in the library: keep the play as a greyed row under
                  * the stick's own name, so the session shows every play. */
